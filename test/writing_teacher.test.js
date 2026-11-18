@@ -10,6 +10,7 @@ const {
   getTeacherProfileForTeacher,
   getWritingPerformanceSubmissionForTeacher,
   listWritingPerformanceSubmissionsForTeacher,
+  resetWritingPerformanceSubmissionForRetakeForTeacher,
   resolveWritingTeacherSession,
   saveWritingPerformanceQuickEvaluationForTeacher,
   saveWritingPerformanceReviewForTeacher,
@@ -38,6 +39,7 @@ class FakeRef {
     }
     this.db.docs.set(this.path, current);
   }
+  async delete() { this.db.docs.delete(this.path); }
 }
 class FakeQuery {
   constructor(collection, filters = [], limitValue = null) { this.collection = collection; this.filters = filters; this.limitValue = limitValue; }
@@ -82,9 +84,10 @@ function fixture() {
     ["writingFeatureFlags/school-a", { enabled: true }],
     ["schools/school-a/teachers/teacher-a", { name: "A先生", password: "secret", active: true, isAdmin: true }],
     ["schools/school-a/teachers/teacher-c", { name: "C先生", password: "legacy-c", active: true }],
-    ["schools/school-a/classes/class-a", { name: "1A" }],
-    ["schools/school-a/classes/class-c", { className: "1C" }],
+    ["schools/school-a/classes/class-a", { name: "1A", teacherId: "teacher-c" }],
+    ["schools/school-a/classes/class-c", { className: "1C", teacherId: "teacher-a" }],
     ["schools/school-a/students/student-a", { name: "生徒A", loginId: "001", grade: "1", class: "2", number: "1", classIds: ["class-a"] }],
+    ["schools/school-a/students/student-c", { name: "生徒C", loginId: "003", grade: "1", class: "3", number: "1", classIds: ["class-c"] }],
     ["schools/school-a/classes/class-a/students/student-a", { studentInternalUid: "student-a", grade: "1", class: "2", number: "1" }],
     ["schools/school-b", { schoolCode: "SCHOOL-B" }],
     ["schools/school-b/teachers/teacher-b", { name: "B先生", password: "secret-b", active: true }],
@@ -146,6 +149,61 @@ async function test(name, fn) {
     );
     assert.strictEqual(db.docs.get("schools/school-a/students/student-a").password, undefined);
     assert.strictEqual(db.docs.get("schools/school-a/teachers/teacher-c").password, undefined);
+  });
+
+  await test("initial registration only provisions a pending new student once", async () => {
+    const db = fixture();
+    db.docs.get("schools/school-a/students/student-a").credentialProvisioningPending = true;
+    await authenticateWritingTeacher({
+      db, authUid: "auth-a",
+      data: { schoolCode: "SCHOOL-A", teacherId: "teacher-a", password: "secret" },
+    });
+    await setStudentCredentialForTeacher({
+      db, authUid: "auth-a",
+      data: {
+        studentId: "student-a", password: "shared-initial",
+        mustChangePassword: true, operation: "initial_registration",
+      },
+    });
+    const profile = db.docs.get("schools/school-a/students/student-a");
+    assert.strictEqual(profile.credentialProvisioningPending, undefined);
+    assert.strictEqual(profile.mustChangePassword, true);
+    assert.strictEqual(profile.password, undefined);
+    await assert.rejects(
+      () => setStudentCredentialForTeacher({
+        db, authUid: "auth-a",
+        data: {
+          studentId: "student-a", password: "must-not-overwrite",
+          mustChangePassword: true, operation: "initial_registration",
+        },
+      }),
+      /既存生徒のパスワード/
+    );
+  });
+
+  await test("general teacher resets only an assigned student and an audit is saved", async () => {
+    const db = fixture();
+    await authenticateWritingTeacher({
+      db, authUid: "auth-c",
+      data: { schoolCode: "SCHOOL-A", teacherId: "teacher-c", password: "legacy-c" },
+    });
+    await setStudentCredentialForTeacher({
+      db, authUid: "auth-c",
+      data: { studentId: "student-a", password: "assigned-new", mustChangePassword: true },
+    });
+    await assert.rejects(
+      () => setStudentCredentialForTeacher({
+        db, authUid: "auth-c",
+        data: { studentId: "student-c", password: "forbidden-new", mustChangePassword: true },
+      }),
+      /担当していない生徒/
+    );
+    const audit = [...db.docs.entries()].find(([path]) =>
+      path.startsWith("schools/school-a/passwordResetAudit/")
+    );
+    assert.ok(audit);
+    assert.strictEqual(audit[1].targetStudentUid, "student-a");
+    assert.strictEqual(audit[1].password, undefined);
   });
 
   await test("teacher profile exposes Writing as a standard feature", async () => {
@@ -520,6 +578,52 @@ async function test(name, fn) {
       }),
       /0〜20点/,
     );
+  });
+
+  await test("teacher resets a submitted attempt for retake", async () => {
+    const db = fixture();
+    db.docs.set("teacherSessions/auth-a", teacherSession());
+    const testPath = "schools/school-a/classes/class-a/writingPerformanceTests/test-a";
+    const submissionPath = `${testPath}/submissions/student-a`;
+    const evaluationPath = `${testPath}/evaluations/student-a`;
+    db.docs.set(testPath, { ...testData, totalPoints: 20 });
+    db.docs.set(submissionPath, {
+      submittedText: "I write.",
+      scoringStatus: "failed",
+      aiTotalScore: null,
+    });
+    db.docs.set(evaluationPath, { finalScore: 5 });
+
+    const result = await resetWritingPerformanceSubmissionForRetakeForTeacher({
+      db,
+      authUid: "auth-a",
+      data: { classId: "class-a", testId: "test-a", studentId: "student-a" },
+    });
+
+    assert.strictEqual(result.reset, true);
+    assert.strictEqual(db.docs.has(submissionPath), false);
+    assert.strictEqual(db.docs.has(evaluationPath), false);
+  });
+
+  await test("teacher can reset a successfully scored submission", async () => {
+    const db = fixture();
+    db.docs.set("teacherSessions/auth-a", teacherSession());
+    const testPath = "schools/school-a/classes/class-a/writingPerformanceTests/test-a";
+    const submissionPath = `${testPath}/submissions/student-a`;
+    db.docs.set(testPath, { ...testData, totalPoints: 20 });
+    db.docs.set(submissionPath, {
+      submittedText: "I write.",
+      scoringStatus: "completed",
+      aiTotalScore: 15,
+    });
+
+    const result = await resetWritingPerformanceSubmissionForRetakeForTeacher({
+      db,
+      authUid: "auth-a",
+      data: { classId: "class-a", testId: "test-a", studentId: "student-a" },
+    });
+    assert.strictEqual(result.reset, true);
+    assert.strictEqual(db.docs.has(submissionPath), false);
   });
 
   console.log("All writing teacher tests passed.");
