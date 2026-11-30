@@ -303,10 +303,11 @@ function buildPerformanceScoringPayload({ test, submittedText, wordCount }) {
           "Each corrections.original must be the exact local text from submittedText and corrections.corrected must be the exact replacement text present in minimalCorrectedText. Use grammar for article, preposition, agreement, word order, verb form/tense, number, and other grammar; use spelling only for misspelled words.",
           "If there are no objective grammar or spelling corrections, return an empty corrections array.",
           "practiceCorrections and rewriteSegments are for short relearning, not for scoring. Select at most 5 entries total, prioritizing basic grammar, spelling, a missing word, and an obviously extra word.",
+          "A practiceCorrection must require typing no more than 6 words. Never put a whole sentence or paragraph into original or corrected. Split independent local mistakes into separate entries.",
           "Use practiceCorrections.type replace for a local replacement, insert for a missing word or short phrase, and delete for an obviously extra word. Never include optional style improvements.",
           "For replace and delete, original must be the exact local text in submittedText. For replace and insert, corrected must be the exact answer in minimalCorrectedText. Use an empty original only for insert and an empty corrected only for delete.",
           "For every practice correction, contextBefore and contextAfter must be short exact adjacent text copied from submittedText so the location can be found. Either context may be empty only at the beginning or end of the submission.",
-          "Use rewriteSegments only when a sentence or segment is too broken for a short local replace, insert, or delete. Show the student's exact segment and its minimally corrected form; do not turn it into a full-input exercise.",
+          "Use rewriteSegments only as a review/confirmation item when a sentence or segment is too broken for a short local replace, insert, or delete. Keep it to the smallest useful clause; never return the entire submission.",
           "If submittedText and minimalCorrectedText differ, return at least one practiceCorrection or rewriteSegment whenever possible. If no safe local target can be identified, return one rewriteSegment covering the smallest useful segment.",
           "Return exactly the requested JSON object in Japanese feedback.",
         ].join("\n"),
@@ -386,7 +387,7 @@ function validatePerformanceScore(value, test, submittedText = "") {
     corrections,
     validationWarnings
   );
-  let rewriteSegments = validateRewriteSegments(
+  const rewriteSegments = validateRewriteSegments(
     value.rewriteSegments,
     validationWarnings,
     Math.max(0, 5 - practiceCorrections.length)
@@ -396,13 +397,9 @@ function validatePerformanceScore(value, test, submittedText = "") {
       normalizeComparableWriting(normalizedSubmittedText) !==
         normalizeComparableWriting(minimalCorrectedText) &&
       practiceCorrections.length === 0 && rewriteSegments.length === 0);
-  if (fullTextReviewRequired) {
-    rewriteSegments = [{
-      original: normalizedSubmittedText,
-      corrected: minimalCorrectedText,
-      reasonJa: "修正版の全文を確認しましょう。",
-    }];
-  }
+  // Never turn a missing AI practice target into a full-essay exercise. The
+  // client can show the corrected text for confirmation without requiring the
+  // student to type the entire submission again.
   const strengths = validateStrengths(value.strengths, validationWarnings);
   const suggestions = validateSuggestions(value.suggestions, validationWarnings);
   return {
@@ -444,6 +441,12 @@ function softDetailText(value, maxLength, required = false) {
   const text = value.trim();
   if ((required && !text) || text.length > maxLength) return null;
   return text;
+}
+
+function isShortPracticeText(value, maxWords = 6, maxLength = 80) {
+  const text = String(value || "").trim();
+  if (!text) return true;
+  return text.length <= maxLength && text.split(/\s+/).length <= maxWords;
 }
 
 function legacyPracticeCorrections(legacyCorrections) {
@@ -493,6 +496,10 @@ function validatePracticeCorrections(
       pushValidationWarning(warnings, "practice_correction_invalid_item");
       continue;
     }
+    if (!isShortPracticeText(original) || !isShortPracticeText(corrected)) {
+      pushValidationWarning(warnings, "practice_correction_too_long_discarded");
+      continue;
+    }
     const correction = {
       type,
       original,
@@ -527,6 +534,11 @@ function validateRewriteSegments(value, warnings = [], limit = 5) {
     const reasonJa = softDetailText(item && item.reasonJa, 300, true);
     if (original == null || corrected == null || reasonJa == null) {
       pushValidationWarning(warnings, "rewrite_segment_invalid_item");
+      continue;
+    }
+    if (!isShortPracticeText(original, 12, 160) ||
+        !isShortPracticeText(corrected, 12, 160)) {
+      pushValidationWarning(warnings, "rewrite_segment_too_long_discarded");
       continue;
     }
     const key = `${original}\u0000${corrected}`;
@@ -979,6 +991,7 @@ function resolveWritingPerformancePreviewContext({ token, data }) {
   }
   const schoolId = cleanId(token.schoolId, "schoolId");
   const tokenClassId = cleanId(token.classId, "classId");
+  const studentId = cleanId(token.previewStudentId, "previewStudentId");
   const requestedClassId = cleanId(data && data.classId, "classId");
   if (tokenClassId !== requestedClassId) {
     throw new WritingAccessError(
@@ -986,11 +999,11 @@ function resolveWritingPerformancePreviewContext({ token, data }) {
       "プレビュー対象外のクラスです。"
     );
   }
-  return { schoolId, classId: requestedClassId };
+  return { schoolId, classId: requestedClassId, studentId };
 }
 
 async function listWritingPerformanceTestsForPreview({ db, token, data }) {
-  const { schoolId, classId } = resolveWritingPerformancePreviewContext({
+  const { schoolId, classId, studentId } = resolveWritingPerformancePreviewContext({
     token,
     data,
   });
@@ -1003,10 +1016,39 @@ async function listWritingPerformanceTestsForPreview({ db, token, data }) {
       "プレビュー対象のクラスを利用できません。"
     );
   }
+  const rosterRef = classRef.collection("students");
+  const directStudent = await rosterRef.doc(studentId).get();
+  const matchingStudents = directStudent.exists
+    ? null
+    : await rosterRef.where("studentInternalUid", "==", studentId).limit(1).get();
+  if (!directStudent.exists && matchingStudents.empty) {
+    throw new WritingAccessError(
+      "permission-denied",
+      "プレビュー対象の生徒はこのクラスに所属していません。"
+    );
+  }
+  const rosterStudent = directStudent.exists
+    ? directStudent.data() || {}
+    : matchingStudents.docs[0].data() || {};
+  const membershipStatus = String(rosterStudent.membershipStatus || rosterStudent.status || "active");
+  if (rosterStudent.isCurrent === false ||
+      ["removed", "left", "transferred", "graduated"].includes(membershipStatus)) {
+    throw new WritingAccessError(
+      "permission-denied",
+      "プレビュー対象の生徒は現在このクラスに所属していません。"
+    );
+  }
   const snap = await classRef.collection("writingPerformanceTests")
     .where("isActive", "==", true).get();
+  const items = await Promise.all(snap.docs.map(async (doc) => {
+    const [submission, evaluation] = await Promise.all([
+      doc.ref.collection("submissions").doc(studentId).get(),
+      doc.ref.collection("evaluations").doc(studentId).get(),
+    ]);
+    return publicTestData(doc, submission, evaluation);
+  }));
   return {
-    items: snap.docs.map((doc) => publicTestData(doc, null, null)),
+    items,
   };
 }
 

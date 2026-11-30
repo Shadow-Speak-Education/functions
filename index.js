@@ -49,6 +49,7 @@ const {
   authenticateWritingTeacher,
   refreshWritingTeacherSession,
   resolveWritingTeacherSession,
+  teacherClassRef,
   getTeacherProfileForTeacher,
   acceptCopyrightGuidanceForTeacher,
   createWritingPerformanceTestForTeacher,
@@ -60,12 +61,16 @@ const {
   listWritingPerformanceSubmissionsForTeacher,
   getWritingPerformanceSubmissionForTeacher,
   saveWritingPerformanceReviewForTeacher,
+  resetWritingPerformanceSubmissionForRetakeForTeacher,
   saveWritingPerformanceQuickEvaluationForTeacher,
   setStudentCredentialForTeacher,
   setStudentCredentialsBatchForTeacher,
   setTeacherCredentialForAdmin,
   setTeacherCredentialsBatchForAdmin,
 } = require("./writing_teacher");
+const {
+  applyAcademicYearUpdateForTeacher,
+} = require("./academic_year_update");
 const {
   assertDemoManager,
   assertSuperAdmin,
@@ -76,6 +81,10 @@ const {
   setDemoAuthentication,
   setDemoVisibility,
 } = require("./demo_environment");
+const {
+  AdminDashboardError,
+  getAdminDashboardSummaryHandler,
+} = require("./admin_dashboard");
 
 // 🔥 ffmpeg（WebM → WAV 変換）
 const ffmpegPath = require("ffmpeg-static");
@@ -111,6 +120,33 @@ setGlobalOptions({
   timeoutSeconds: 540,
   memoryMiB: 1024,
 });
+
+exports.getAdminDashboardSummary = onCall(
+  {
+    region: "asia-northeast1",
+    timeoutSeconds: 120,
+    memory: "512MiB",
+  },
+  async (req) => {
+    try {
+      return await getAdminDashboardSummaryHandler({
+        db,
+        admin,
+        authUid: req.auth?.uid,
+        forceRefresh: req.data?.forceRefresh === true,
+      });
+    } catch (error) {
+      if (error instanceof AdminDashboardError) {
+        throw new HttpsError(error.code, error.message);
+      }
+      console.error("getAdminDashboardSummary failed", {
+        name: error?.name || "Error",
+        message: error?.message || String(error),
+      });
+      throw new HttpsError("internal", "ダッシュボード集計に失敗しました。");
+    }
+  },
+);
 
 // ---- Secrets
 const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
@@ -652,6 +688,25 @@ exports.setStudentCredentialsBatch = onCall(
     }
   }
 );
+exports.applyAcademicYearUpdate = onCall(
+  { region: "asia-northeast1", timeoutSeconds: 540, memory: "1GiB" },
+  async (req) => {
+    if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
+    try {
+      return await applyAcademicYearUpdateForTeacher({
+        db,
+        authUid: req.auth.uid,
+        data: req.data,
+      });
+    } catch (error) {
+      if (error instanceof WritingAccessError) throw toHttpsError(error);
+      console.error("🚨 applyAcademicYearUpdate failed", {
+        message: error?.message || String(error),
+      });
+      throw new HttpsError("internal", "年度更新に失敗しました。");
+    }
+  }
+);
 exports.setTeacherCredentialsBatch = onCall(
   { region: "asia-northeast1", timeoutSeconds: 180, memory: "512MiB" },
   async (req) => {
@@ -678,23 +733,37 @@ exports.createStudentAppPreviewToken = teacherWritingCallable(
       authUid,
     });
     const classId = String(data?.classId || "").trim();
-    if (!classId || classId.includes("/")) {
+    const studentId = String(data?.studentId || "").trim();
+    if (!classId || classId.includes("/") || !studentId || studentId.includes("/")) {
       throw new WritingAccessError("invalid-argument", "クラス情報が不正です。");
     }
-    const classSnap = await firestore
-      .collection("schools")
-      .doc(session.schoolId)
-      .collection("classes")
-      .doc(classId)
-      .get();
-    if (!classSnap.exists) {
-      throw new WritingAccessError("not-found", "対象クラスが見つかりません。");
+    const { classRef } = await teacherClassRef({
+      db: firestore,
+      session,
+      classId,
+    });
+    const classSnap = await classRef.get();
+    const rosterRef = classSnap.ref.collection("students");
+    const directStudent = await rosterRef.doc(studentId).get();
+    const matchingStudents = directStudent.exists
+      ? null
+      : await rosterRef.where("studentInternalUid", "==", studentId).limit(1).get();
+    if (!directStudent.exists && matchingStudents.empty) {
+      throw new WritingAccessError("permission-denied", "対象生徒はこのクラスに所属していません。");
+    }
+    const rosterStudent = directStudent.exists
+      ? directStudent.data() || {}
+      : matchingStudents.docs[0].data() || {};
+    const membershipStatus = String(rosterStudent.membershipStatus || rosterStudent.status || "active");
+    if (rosterStudent.isCurrent === false || ["removed", "left", "transferred", "graduated"].includes(membershipStatus)) {
+      throw new WritingAccessError("permission-denied", "対象生徒は現在このクラスに所属していません。");
     }
     const token = await admin.auth().createCustomToken(authUid, {
       role: "teacher_preview",
       schoolId: session.schoolId,
       teacherId: session.teacherId,
       classId,
+      previewStudentId: studentId,
     });
     return { token };
   },
@@ -743,6 +812,10 @@ exports.getWritingPerformanceSubmissionForTeacher = teacherWritingCallable(
 exports.saveWritingPerformanceReviewForTeacher = teacherWritingCallable(
   saveWritingPerformanceReviewForTeacher,
   "Writing最終評価の保存に失敗しました。"
+);
+exports.resetWritingPerformanceSubmissionForRetakeForTeacher = teacherWritingCallable(
+  resetWritingPerformanceSubmissionForRetakeForTeacher,
+  "Writing再受験の設定に失敗しました。"
 );
 exports.saveWritingPerformanceQuickEvaluationForTeacher = teacherWritingCallable(
   saveWritingPerformanceQuickEvaluationForTeacher,
