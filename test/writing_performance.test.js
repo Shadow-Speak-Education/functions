@@ -421,11 +421,9 @@ async function test(name, fn) {
       rewriteSegments: [],
     }), testData, "longdistan she there.");
     assert.strictEqual(result.practiceCorrections.length, 0);
-    assert.deepStrictEqual(result.rewriteSegments, [{
-      original: "longdistan she there.",
-      corrected: "She lives far away.",
-      reasonJa: "修正版の全文を確認しましょう。",
-    }]);
+    // The verified live handler uses a review-only flag, not a synthetic
+    // exercise containing the whole essay. Keep this old response readable.
+    assert.deepStrictEqual(result.rewriteSegments, []);
     assert.strictEqual(result.fullTextReviewRequired, true);
   });
 
@@ -641,7 +639,7 @@ async function test(name, fn) {
       "I want be a teacher."
     );
     assert.deepStrictEqual(result.practiceCorrections, []);
-    assert.strictEqual(result.rewriteSegments.length, 1);
+    assert.strictEqual(result.rewriteSegments.length, 0);
     assert.strictEqual(result.fullTextReviewRequired, true);
     assert(result.validationWarnings.includes("practice_correction_invalid_item"));
   });
@@ -906,10 +904,11 @@ async function test(name, fn) {
           role: "teacher_preview",
           schoolId: "school-1",
           classId: "class-1",
+          previewStudentId: "student-1",
         },
         data: { classId: "class-1" },
       }),
-      { schoolId: "school-1", classId: "class-1" }
+      { schoolId: "school-1", classId: "class-1", studentId: "student-1" }
     );
     assert.throws(
       () => resolveWritingPerformancePreviewContext({
@@ -917,6 +916,7 @@ async function test(name, fn) {
           role: "teacher_preview",
           schoolId: "school-1",
           classId: "class-1",
+          previewStudentId: "student-1",
         },
         data: { classId: "class-2" },
       }),
@@ -931,7 +931,7 @@ async function test(name, fn) {
     );
   });
 
-  await test("below-minimum submission completes when deduction totals mismatch", async () => {
+  await test("below-minimum legacy-client submission completes with a server-computed zero", async () => {
     const performanceTest = {
       ...testData,
       minWords: 40,
@@ -962,27 +962,8 @@ async function test(name, fn) {
     ]);
     const submittedText =
       "I study English every day because I want to talk with people from other countries and learn about their cultures in the future at school.";
-    const mismatchedScore = scoreValue({
-      requirements: { score: 2, commentJa: "指定語数に達していません。" },
-      minimalCorrectedText: submittedText,
-      rewriteSegments: [{
-        original: "their cultures",
-        corrected: "their cultures",
-        reasonJa: "内容を声に出して確認します。",
-      }],
-      // More than five explanatory deductions and mismatched totals must not
-      // invalidate otherwise sound rubric scores or relearning content.
-      deductions: Array.from({ length: 8 }, (_, index) => ({
-        criterion: index % 2 === 0 ? "accuracy" : "vocabulary",
-        quote: `example ${index}`,
-        errorPart: `bad ${index}`,
-        correction: `good ${index}`,
-        reasonJa: `採点理由${index + 1}です。`,
-        pointsLost: 1,
-      })),
-    });
-    let callCount = 0;
-    let requestData;
+    const assessment = { basic: 4, standard: 3, advanced: 2, reasonJa: "確認用" };
+    const calls = [];
     const result = await submitWritingPerformanceTest({
       db,
       admin: {},
@@ -994,40 +975,44 @@ async function test(name, fn) {
       },
       apiKey: "test-key",
       fetchImpl: async (_url, options) => {
-        callCount += 1;
-        requestData = JSON.parse(options.body);
+        const request = JSON.parse(options.body);
+        const name = request.response_format.json_schema.name;
+        const prompt = JSON.parse(request.messages[1].content);
+        assert.strictEqual(prompt.text, submittedText);
+        assert(!("minWords" in prompt), "The AI does not decide the word penalty");
+        calls.push(name);
+        const value = name === "classify_writing"
+          ? { edits: [] }
+          : { content: assessment, vocabulary: assessment, organization: assessment,
+            requirements: assessment, overallFeedbackJa: "確認用" };
         return {
           ok: true,
           text: async () => JSON.stringify({
             model: "test-model",
-            choices: [{ message: { content: JSON.stringify(mismatchedScore) } }],
+            choices: [{ message: { content: JSON.stringify(value) } }],
           }),
         };
       },
     });
 
-    assert.strictEqual(callCount, 1);
-    const promptData = JSON.parse(requestData.messages[1].content);
-    assert.strictEqual(promptData.wordCount, 25);
-    assert.strictEqual(promptData.minWords, 40);
+    assert.deepStrictEqual(calls.sort(), ["classify_writing", "evaluate_writing"]);
     assert.strictEqual(result.scoringStatus, "completed");
     assert.strictEqual(result.wordCount, 25);
-    assert.strictEqual(result.aiTotalScore, 14);
-    assert.strictEqual(result.aiScores.requirements.score, 2);
+    assert.strictEqual(result.aiTotalScore, 0);
+    assert.strictEqual(result.aiScores.requirements.score, 0);
     assert.strictEqual(result.minimalCorrectedText, submittedText);
-    assert.strictEqual(result.practiceCorrections.length, 1);
-    assert.strictEqual(result.rewriteSegments.length, 1);
+    assert.deepStrictEqual(result.practiceCorrections, []);
+    assert.deepStrictEqual(result.rewriteSegments, []);
     assert.strictEqual(result.deductions.length, 5);
 
     const stored = db.docs.get(submissionPath);
     assert.strictEqual(stored.scoringStatus, "completed");
-    assert.strictEqual(stored.aiTotalScore, 14);
-    assert.strictEqual(stored.deductionMismatch, true);
-    assert(stored.validationWarnings.includes("deductions_truncated"));
+    assert.strictEqual(stored.aiTotalScore, 0);
+    assert.strictEqual(stored.writingScoringVersion, 2);
     assert.strictEqual(stored.deductions.length, 5);
     assert.strictEqual(stored.minimalCorrectedText, submittedText);
-    assert.strictEqual(stored.practiceCorrections.length, 1);
-    assert.strictEqual(stored.rewriteSegments.length, 1);
+    assert.deepStrictEqual(stored.practiceCorrections, []);
+    assert.deepStrictEqual(stored.rewriteSegments, []);
 
     const publicItem = publicTestData(
       { id: "test-1", data: () => performanceTest },
@@ -1035,11 +1020,11 @@ async function test(name, fn) {
       null
     );
     assert.strictEqual(publicItem.submission.scoringStatus, "completed");
-    assert.strictEqual(publicItem.submission.aiTotalScore, 14);
-    assert.strictEqual(publicItem.submission.aiScores.requirements.score, 2);
+    assert.strictEqual(publicItem.submission.aiTotalScore, 0);
+    assert.strictEqual(publicItem.submission.aiScores.requirements.score, 0);
     assert.strictEqual(publicItem.submission.minimalCorrectedText, submittedText);
-    assert.strictEqual(publicItem.submission.practiceCorrections.length, 1);
-    assert.strictEqual(publicItem.submission.rewriteSegments.length, 1);
+    assert.deepStrictEqual(publicItem.submission.practiceCorrections, []);
+    assert.deepStrictEqual(publicItem.submission.rewriteSegments, []);
   });
 
   await test("submission remains saved when AI scoring fails", async () => {
@@ -1076,9 +1061,9 @@ async function test(name, fn) {
       fetchImpl: async () => { throw new Error("network down"); },
     });
     const path = "schools/school-1/classes/class-1/writingPerformanceTests/test-1/submissions/student-1";
-    assert.strictEqual(result.scoringStatus, "failed");
+    assert.strictEqual(result.scoringStatus, "processing");
     assert.strictEqual(db.docs.get(path).status, "submitted");
-    assert.strictEqual(db.docs.get(path).scoringStatus, "failed");
+    assert.strictEqual(db.docs.get(path).scoringStatus, "processing");
     await assert.rejects(
       () => submitWritingPerformanceTest({
         db,

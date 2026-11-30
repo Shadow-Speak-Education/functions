@@ -10,6 +10,7 @@ const {
   normalizeWritingText,
 } = require("./writing_helpers");
 const { WritingAccessError, cleanId, resolveWritingSession } = require("./writing_access");
+const { submitWritingV2, copyNewFields } = require("./writing_submission_v2");
 
 const RUBRIC_KEYS = [
   "content",
@@ -76,6 +77,8 @@ function validatePerformanceTestData(data) {
   }
   const minWords = cleanOptionalWordLimit(data.minWords, "最低語数");
   const maxWords = cleanOptionalWordLimit(data.maxWords, "最大語数");
+  const wordLimitMode = ["standard", "strict", "flexible"].includes(data.wordLimitMode)
+    ? data.wordLimitMode : "standard";
   if (minWords != null && maxWords != null && minWords > maxWords) {
     throw new WritingFunctionError(
       "failed-precondition",
@@ -95,6 +98,7 @@ function validatePerformanceTestData(data) {
     instructions: String(data.instructions || "").trim(),
     minWords,
     maxWords,
+    wordLimitMode,
     rubric,
     evaluationLevel: normalizeEvaluationLevel(data.evaluationLevel),
     aiTeacherInstruction: String(data.aiTeacherInstruction || "")
@@ -844,6 +848,7 @@ function publicTestData(doc, submission, evaluation) {
     instructions: test.instructions,
     minWords: test.minWords,
     maxWords: test.maxWords,
+    wordLimitMode: test.wordLimitMode,
     rubric: test.rubric,
     evaluationLevel: test.evaluationLevel,
     totalPoints: test.totalPoints,
@@ -872,6 +877,7 @@ function publicTestData(doc, submission, evaluation) {
         ? submissionData.rewriteSegments
         : [],
       fullTextReviewRequired: submissionData.fullTextReviewRequired === true,
+      ...copyNewFields(submissionData),
       deductions: showAiEvaluationDetails && Array.isArray(submissionData.deductions)
         ? submissionData.deductions : [],
       strengths: showAiEvaluationDetails && Array.isArray(submissionData.strengths)
@@ -893,7 +899,8 @@ function publicTestData(doc, submission, evaluation) {
 }
 
 function publicSpeakingChallenge(raw) {
-  if (!raw || typeof raw !== "object" || raw.completed !== true) return null;
+  if (!raw || typeof raw !== "object" ||
+      (raw.completed !== true && raw.readAloudVersion !== 2)) return null;
   const sanitizeAttempt = (value) => {
     if (!value || typeof value !== "object") return null;
     return {
@@ -914,8 +921,13 @@ function publicSpeakingChallenge(raw) {
     sourceType: "writingPerformance",
     referenceScript: String(raw.referenceScript || ""),
     ...latest,
-    completed: true,
-    relearningCompleted: raw.relearningCompleted !== false,
+    completed: raw.completed === true,
+    relearningCompleted: raw.completed === true && raw.relearningCompleted !== false,
+    ...(raw.readAloudVersion === 2 ? {
+      readAloudVersion: 2,
+      readAloudUnmet: raw.readAloudUnmet === true,
+      readAloudAttemptCount: Number(raw.readAloudAttemptCount || 0),
+    } : {}),
     attemptCount: Number.isInteger(raw.attemptCount) ? raw.attemptCount : 1,
     completedAtMillis: Number.isFinite(raw.completedAtMillis)
       ? raw.completedAtMillis
@@ -958,6 +970,38 @@ function wordEditDistance(reference, recognized) {
     previous = current;
   }
   return previous[recognized.length];
+}
+
+function matchingReferenceWordCount(a, b) {
+  let previous = new Uint16Array(b.length + 1);
+  let current = new Uint16Array(b.length + 1);
+  for (const word of a) {
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = word === b[j - 1] ? previous[j - 1] + 1
+        : Math.max(previous[j], current[j - 1]);
+    }
+    [previous, current] = [current, previous];
+  }
+  return previous[b.length];
+}
+
+function writingReadAloudResult(reference, recognized) {
+  const a = normalizeSpeakingWords(reference), b = normalizeSpeakingWords(recognized);
+  const matched = matchingReferenceWordCount(a, b);
+  return { accuracy: a.length ? Math.round(matched * 100 / a.length) : 0,
+    passed: a.length > 0 && matched * 100 >= a.length * 80 };
+}
+
+function writingReadAloudProgress(prior, passed) {
+  const count = (Number.isSafeInteger(prior?.readAloudAttemptCount)
+    ? prior.readAloudAttemptCount : 0) + 1;
+  const previousCompletion = prior?.completed === true;
+  return {
+    completed: passed || previousCompletion || count >= 3,
+    count,
+    unmet: !passed && (prior?.readAloudUnmet === true ||
+      (count >= 3 && !previousCompletion)),
+  };
 }
 
 function calculateSpeakingChallengeMetrics({ referenceScript, recognizedText, durationMs }) {
@@ -1076,92 +1120,17 @@ async function submitWritingPerformanceTest({ db, admin, authUid, data, apiKey, 
   });
   const testId = cleanId(data && data.testId, "testId");
   const submittedText = normalizeWritingText(data && data.submittedText);
-  if (!submittedText || submittedText.length > 5000 || countWritingWords(submittedText) > 700) {
+  if (submittedText.length > 5000 || countWritingWords(submittedText) > 700) {
     throw new WritingFunctionError("invalid-argument", "提出英文が不正です。");
   }
   const wordCount = countWritingWords(submittedText);
   const testRef = classRef.collection("writingPerformanceTests").doc(testId);
   const submissionRef = testRef.collection("submissions").doc(session.studentInternalUid);
-  let test;
-  await db.runTransaction(async (transaction) => {
-    const [testSnap, existing] = await Promise.all([
-      transaction.get(testRef),
-      transaction.get(submissionRef),
-    ]);
-    if (!testSnap.exists || testSnap.data().isActive !== true) {
-      throw new WritingFunctionError("not-found", "公開中の課題が見つかりません。");
-    }
-    if (existing.exists) {
-      throw new WritingFunctionError("already-exists", "この課題は提出済みです。");
-    }
-    test = validatePerformanceTestData(testSnap.data());
-    transaction.create(submissionRef, {
-      testId,
-      schoolId: session.schoolId,
-      classId,
-      studentId: session.studentInternalUid,
-      submittedText,
-      wordCount,
-      submittedAt: FieldValue.serverTimestamp(),
-      status: "submitted",
-      scoringStatus: "pending",
-      testSnapshot: {
-        title: test.title,
-        prompt: test.prompt,
-        instructions: test.instructions,
-        minWords: test.minWords,
-        maxWords: test.maxWords,
-        rubric: test.rubric,
-        evaluationLevel: test.evaluationLevel,
-        totalPoints: test.totalPoints,
-        showEvaluationToStudents: test.showEvaluationToStudents,
-        showProvisionalEvaluationToStudents:
-          test.showProvisionalEvaluationToStudents,
-      },
-    });
+  return submitWritingV2({
+    db, testRef, submissionRef, session, classId, testId, data,
+    text: submittedText, wordCount, apiKey, fetchImpl,
+    validateTest: validatePerformanceTestData,
   });
-
-  try {
-    const score = await callPerformanceScoring({
-      test,
-      submittedText,
-      wordCount,
-      apiKey,
-      fetchImpl,
-    });
-    await submissionRef.update({
-      ...score,
-      scoringStatus: "completed",
-      aiScoredAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    const showProvisional = test.showEvaluationToStudents &&
-      test.showProvisionalEvaluationToStudents;
-    return {
-      submitted: true,
-      scoringStatus: "completed",
-      wordCount,
-      aiScores: showProvisional ? score.aiScores : null,
-      aiTotalScore: showProvisional ? score.aiTotalScore : null,
-      aiFeedback: showProvisional ? score.aiFeedback : "",
-      minimalCorrectedText: score.minimalCorrectedText,
-      corrections: score.corrections,
-      practiceCorrections: score.practiceCorrections,
-      rewriteSegments: score.rewriteSegments,
-      fullTextReviewRequired: score.fullTextReviewRequired,
-      deductions: showProvisional ? score.deductions : [],
-      strengths: showProvisional ? score.strengths : [],
-      suggestions: showProvisional ? score.suggestions : [],
-    };
-  } catch (error) {
-    await submissionRef.update({
-      scoringStatus: "failed",
-      scoringError: error instanceof WritingFunctionError ? error.message : "AI一次評価に失敗しました。",
-      scoringFailedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    return { submitted: true, scoringStatus: "failed", wordCount };
-  }
 }
 
 async function saveWritingPerformanceSpeakingChallenge({ db, authUid, data }) {
@@ -1178,6 +1147,12 @@ async function saveWritingPerformanceSpeakingChallenge({ db, authUid, data }) {
   const referenceScript = normalizeWritingText(data && data.referenceScript);
   const recognizedText = normalizeWritingText(data && data.recognizedText);
   const durationMs = Number(data && data.durationMs);
+  const readAloudV2 = data?.readAloudVersion === 2;
+  const attemptId = readAloudV2 && typeof data.attemptId === "string" &&
+    /^[0-9a-z-]{12,128}$/i.test(data.attemptId) ? data.attemptId : null;
+  if (readAloudV2 && !attemptId) {
+    throw new WritingFunctionError("invalid-argument", "読み上げの識別情報がありません。");
+  }
   if (!referenceScript || referenceScript.length > 5000 ||
       !recognizedText || recognizedText.length > 10000 ||
       !Number.isFinite(durationMs) || durationMs < 250 || durationMs > 600000) {
@@ -1191,6 +1166,8 @@ async function saveWritingPerformanceSpeakingChallenge({ db, authUid, data }) {
     recognizedText,
     durationMs: Math.round(durationMs),
   });
+  const readMatch = readAloudV2
+    ? writingReadAloudResult(referenceScript, recognizedText) : null;
   let savedChallenge;
   await db.runTransaction(async (transaction) => {
     const [testSnap, submissionSnap] = await Promise.all([
@@ -1210,10 +1187,21 @@ async function saveWritingPerformanceSpeakingChallenge({ db, authUid, data }) {
     }
 
     const previous = publicSpeakingChallenge(submission.speakingChallenge);
+    const prior = submission.speakingChallenge;
+    if (attemptId && Array.isArray(prior?.readAttemptIds) &&
+        prior.readAttemptIds.includes(attemptId)) {
+      savedChallenge = prior;
+      return;
+    }
+    const attempts = (previous?.attemptCount || 0) + 1;
+    const progress = readMatch ? writingReadAloudProgress(prior, readMatch.passed) : null;
+    const completed = progress?.completed ?? true;
+    const unmet = progress?.unmet ?? (prior?.readAloudUnmet === true);
     const performedAtMillis = Date.now();
     const latest = {
       recognizedText,
       ...metrics,
+      ...(readMatch ? { accuracy: readMatch.accuracy } : {}),
       performedAtMillis,
     };
     const previousBest = previous && previous.best;
@@ -1224,11 +1212,19 @@ async function saveWritingPerformanceSpeakingChallenge({ db, authUid, data }) {
     savedChallenge = {
       sourceType: "writingPerformance",
       referenceScript,
-      completed: true,
-      relearningCompleted: true,
-      completedAt: submission.speakingChallenge?.completedAt || FieldValue.serverTimestamp(),
-      completedAtMillis: previous?.completedAtMillis || performedAtMillis,
-      attemptCount: (previous?.attemptCount || 0) + 1,
+      completed,
+      relearningCompleted: completed,
+      completedAt: completed ? (prior?.completedAt || FieldValue.serverTimestamp()) : null,
+      completedAtMillis: completed ? (previous?.completedAtMillis || performedAtMillis) : null,
+      attemptCount: attempts,
+      ...(readMatch || prior?.readAloudVersion === 2 ? {
+        readAloudVersion: 2,
+        readAloudUnmet: unmet,
+        readAloudAttemptCount: progress?.count ?? prior.readAloudAttemptCount,
+        readAttemptIds: attemptId
+          ? [...(prior?.readAttemptIds || []), attemptId].slice(-16)
+          : prior.readAttemptIds,
+      } : {}),
       latest,
       best,
       schemaVersion: 2,
@@ -1260,6 +1256,8 @@ module.exports = {
   publicSpeakingChallenge,
   normalizeSpeakingWords,
   calculateSpeakingChallengeMetrics,
+  writingReadAloudResult,
+  writingReadAloudProgress,
   resolveWritingPerformancePreviewContext,
   listWritingPerformanceTestsForPreview,
   listWritingPerformanceTests,
