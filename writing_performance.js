@@ -1128,6 +1128,7 @@ async function submitWritingPerformanceTest({ db, admin, authUid, data, apiKey, 
   const submissionRef = testRef.collection("submissions").doc(session.studentInternalUid);
   return submitWritingV2({
     db, testRef, submissionRef, session, classId, testId, data,
+    evaluationRef: testRef.collection("evaluations").doc(session.studentInternalUid),
     text: submittedText, wordCount, apiKey, fetchImpl,
     validateTest: validatePerformanceTestData,
   });

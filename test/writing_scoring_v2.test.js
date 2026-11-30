@@ -75,6 +75,19 @@ test("word limit modes at min−1, min, max, max+1; empty is zero", () => {
   assert.equal(empty.aiTotalScore, 0);
 });
 
+test("requirements never deduct based on an invented condition", () => {
+  const assess = nonLengthCondition => buildWritingScore({
+    test: { evaluationLevel: "standard", rubric, prompt,
+      instructions: "becauseを1回以上使うこと", minWords: 80, maxWords: 120 },
+    text: essay, edits: requiredEdits,
+    evaluation: { ...evaluation, nonLengthCondition,
+      requirements: { basic: 2, standard: 2, advanced: 2, reasonJa: "指定条件の評価" } },
+  }).aiScores.requirements;
+  assert.equal(assess("").score, 4);
+  assert.equal(assess("架空の条件").score, 4);
+  assert.equal(assess("becauseを1回以上使うこと").score, 2);
+});
+
 test("Writing read aloud ignores inserted words and requires exactly 80%", () => {
   const words = Array.from({ length: 100 }, (_, i) => "word" + i);
   const reference = words.join(" ");

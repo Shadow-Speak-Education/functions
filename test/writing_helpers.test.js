@@ -55,6 +55,7 @@ const sampleCorrection = {
       reasonJa: "afterのつづりを直しました。",
       explanationJa: "afterのつづりを直しました。",
       type: "spelling",
+      classification: "required",
     },
     {
       original: "used to played",
@@ -62,6 +63,7 @@ const sampleCorrection = {
       reasonJa: "used toの後には動詞の原形を使います。",
       explanationJa: "used toの後には動詞の原形を使います。",
       type: "grammar",
+      classification: "required",
     },
   ],
   improvements: [
@@ -298,6 +300,7 @@ async function test(name, fn) {
           reasonJa: "過去のことなのでwasを使い、childの前にaを付けます。",
           explanationJa: "過去のことなのでwasを使い、childの前にaを付けます。",
           type: "grammar",
+          classification: "required",
         },
         {
           original: "plaied",
@@ -305,6 +308,7 @@ async function test(name, fn) {
           reasonJa: "playedのスペルを修正しました。",
           explanationJa: "playedのスペルを修正しました。",
           type: "spelling",
+          classification: "required",
         },
       ],
       improvements: [
@@ -325,6 +329,39 @@ async function test(name, fn) {
     assert.strictEqual(result.correctedText, "I was a child. I played soccer.");
     assert(result.improvedText.includes("with my friends"));
     assert(!result.correctedText.includes("with my friends"));
+  });
+
+  await test("one response classifies edits and only unambiguous red edits change the text", async () => {
+    const text = "I go home. She go home. I was very happy.";
+    const red = { original: "go", corrected: "goes", type: "grammar",
+      reasonJa: "三人称単数には s が必要です。", classification: "required",
+      context: "She go home." };
+    const green = { original: "very happy", corrected: "delighted",
+      reasonJa: "より具体的に気持ちを表せます。", classification: "suggestion",
+      type: "expression", context: "" };
+    let calls = 0;
+    const result = await correctWritingHandler({
+      data: { text, mode: "simple_correction" },
+      apiKey: "test-key",
+      fetchImpl: async (_url, options) => {
+        calls++;
+        const schema = JSON.parse(options.body).response_format.json_schema.schema;
+        assert.deepEqual(schema.properties.corrections.items.properties.classification.enum,
+          ["required", "suggestion"]);
+        return makeFetchResponse({ body: openAiBody({
+          ...sampleCorrection,
+          originalText: text,
+          correctedText: "I go home. She goes home. I was delighted.",
+          corrections: [green, { ...red, context: "", corrected: "went" }, red, red],
+        }) });
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(result.correctedText, "I go home. She goes home. I was very happy.");
+    assert.equal(result.corrections.length, 1);
+    assert.equal(result.corrections[0].start, text.indexOf("go", text.indexOf("She")));
+    assert.equal(result.optionalCorrections.length, 1);
+    assert.equal(result.optionalCorrections[0].corrected, "delighted");
   });
 
   await test("does not force rewrite repeated correct sentences", async () => {

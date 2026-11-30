@@ -69,3 +69,31 @@ test("a stale claim retries once and a late first result cannot overwrite it", a
   assert.equal(h.saved().scoringGeneration, 2);
   assert.equal(h.saved().aiTotalScore, 19);
 });
+
+test("the first open generates exactly one saved improvement, also across clients", async () => {
+  const h = harness();
+  let release, polishCalls = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const polish = async ({ text }) => {
+    polishCalls++;
+    assert.equal(text, "I have written it.");
+    return gate;
+  };
+  await h.run({
+    evaluator: async () => ({ aiTotalScore: 17, minimalCorrectedText: "I have written it." }),
+    polish,
+  });
+  assert.equal(polishCalls, 0);
+  assert.equal(h.saved().polishedText, undefined);
+
+  const firstOpen = h.run({ data: { polish: true }, polish });
+  await wait();
+  assert.equal((await h.run({ data: { polish: true }, polish })).polishStatus, "processing");
+  assert.equal(polishCalls, 1);
+  release("I have finished writing it.");
+  assert.equal((await firstOpen).polishedText, "I have finished writing it.");
+  assert.equal((await h.run({ data: { polish: true }, polish })).polishedText,
+    "I have finished writing it.");
+  assert.equal(h.saved().aiTotalScore, 17);
+  assert.equal(polishCalls, 1);
+});
