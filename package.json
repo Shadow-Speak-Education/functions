@@ -3,7 +3,7 @@
   "description": "Cloud Functions for Firebase",
   "type": "commonjs",
   "scripts": {
-    "test": "node --test test/secure_audio_access.test.js",
+    "test": "node --test test/secure_audio_access.test.js test/student_stt_idempotency.test.js",
     "serve": "firebase emulators:start --only functions",
     "shell": "firebase functions:shell",
     "start": "npm run shell",
@@ -11,7 +11,7 @@
     "logs": "firebase functions:log"
   },
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "index.js",
   "dependencies": {

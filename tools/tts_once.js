@@ -4,8 +4,8 @@ const fs = require('fs');
 const https = require('https');
 const path = require('path');
 
-const key = process.env.SPEECH_KEY;
-const region = process.env.SPEECH_REGION;
+const key = SPEECH_KEY.value();
+const region = SPEECH_REGION.value();
 
 if (!key || !region) {
   console.error('SPEECH_KEY と SPEECH_REGION を .env に設定してください');

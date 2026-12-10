@@ -8,6 +8,10 @@ const { onObjectFinalized } = require("firebase-functions/v2/storage");
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
+const {
+  OriginalMaterialTtsError,
+  generateOriginalMaterialTts,
+} = require("./original_material_tts");
 
 const admin = require("firebase-admin");
 
@@ -16,6 +20,13 @@ const path = require("path");
 const os = require("os");
 const fetch = require("node-fetch");
 const FormData = require("form-data");
+const {
+  buildValidatedJapaneseSubtitleJson,
+  canonicalSubtitleSegments,
+  findChunkWordOverlap,
+  repairChunkBoundaryText,
+  segmentRecognitionIntoSentences,
+} = require("./subtitle_sentence_helpers");
 const {
   SecureAudioAccessError,
   assertPathPrefix,
@@ -26,6 +37,10 @@ const {
   resolveStoragePath,
   validateAudioObject,
 } = require("./secure_audio_access");
+const {
+  SttJobError,
+  runIdempotentTranscription,
+} = require("./student_stt_idempotency");
 
 // 🔥 ffmpeg（WebM → WAV 変換）
 const ffmpegPath = require("ffmpeg-static");
@@ -50,6 +65,36 @@ setGlobalOptions({
 const OPENAI_API_KEY = defineSecret("OPENAI_API_KEY");
 const SPEECH_KEY = defineSecret("SPEECH_KEY");
 const SPEECH_REGION = defineSecret("SPEECH_REGION");
+
+exports.generateOriginalMaterialTts = onCall(
+  {
+    region: "asia-northeast1",
+    timeoutSeconds: 120,
+    memory: "1GiB",
+    secrets: [SPEECH_KEY, SPEECH_REGION],
+  },
+  async (request) => {
+    try {
+      return await generateOriginalMaterialTts({
+        db,
+        bucket: storage.bucket(),
+        authUid: request.auth?.uid,
+        data: request.data,
+        key: SPEECH_KEY.value(),
+        region: SPEECH_REGION.value(),
+      });
+    } catch (error) {
+      console.error("generateOriginalMaterialTts failed", {
+        name: error?.name || "Error",
+        message: error?.message || String(error),
+      });
+      if (error instanceof OriginalMaterialTtsError) {
+        throw new HttpsError(error.code, error.message);
+      }
+      throw new HttpsError("internal", "音声の生成に失敗しました。時間をおいて再度お試しください。");
+    }
+  },
+);
 
 /* =========================================================
    🔧 Path helpers
@@ -661,7 +706,13 @@ async function callWhisperVerboseJson(filePath, { wantWords }) {
     body: form,
   });
 
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) {
+    const responseBody = await res.text();
+    const error = new Error(`Whisper request failed (${res.status})`);
+    error.status = res.status;
+    error.responseBody = responseBody;
+    throw error;
+  }
   return await res.json();
 }
 
@@ -860,10 +911,13 @@ exports.generateSubtitleJson = onObjectFinalized(
       if (!key || !region) throw new Error("SPEECH_KEY / SPEECH_REGION missing");
 
       // Azure STT。REST short audio は長尺に弱いため、必要なら分割して結合する。
-      const formatted = await transcribeWavToAppJsonWithChunking(sttInputPath, {
+      let formatted = await transcribeWavToAppJsonWithChunking(sttInputPath, {
         key,
         region,
       });
+      if (!isOfficial) {
+        formatted = segmentRecognitionIntoSentences(formatted);
+      }
       console.log(
         "🧠 formatted words length =",
         formatted?.segments?.[0]?.words?.length || 0
@@ -1162,7 +1216,54 @@ async function transcribeWavToAppJsonWithChunking(wavPath, { key, region }) {
         chunk.offsetSec,
         allSegments.length
       );
-      if (offset.text.trim()) texts.push(offset.text.trim());
+      const previousWords = allSegments.length
+        ? allSegments[allSegments.length - 1].words || []
+        : [];
+      const currentWords = offset.segments.length
+        ? offset.segments[0].words || []
+        : [];
+      const overlapWords = findChunkWordOverlap(previousWords, currentWords);
+      if (overlapWords && offset.segments.length) {
+        offset.segments[0].words = currentWords.slice(overlapWords);
+        if (offset.segments[0].words.length) {
+          offset.segments[0].start = offset.segments[0].words[0].start;
+        }
+      }
+
+      if (offset.text.trim()) {
+        if (texts.length && overlapWords) {
+          const repaired = repairChunkBoundaryText(
+            texts[texts.length - 1],
+            offset.text,
+            overlapWords
+          );
+          texts[texts.length - 1] = repaired.previousText;
+          offset.text = repaired.currentText;
+          if (offset.segments.length) {
+            offset.segments[0].text = repaired.currentText;
+          }
+          const joinedText = [repaired.previousText, repaired.currentText]
+            .filter(Boolean)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
+          texts[texts.length - 1] = joinedText;
+
+          if (allSegments.length && offset.segments.length) {
+            const previousSegment = allSegments[allSegments.length - 1];
+            const currentSegment = offset.segments[0];
+            previousSegment.text = joinedText;
+            previousSegment.end = currentSegment.end;
+            previousSegment.words = [
+              ...(previousSegment.words || []),
+              ...(currentSegment.words || []),
+            ];
+            offset.segments.shift();
+          }
+        } else {
+          texts.push(offset.text.trim());
+        }
+      }
       allSegments.push(...offset.segments);
       console.log("🧩 Azure STT chunk done:", {
         index: i + 1,
@@ -1578,10 +1679,11 @@ exports.transcribeFromUrlV2 = onCall(
       }
 
       console.log("🧠 about to call Azure STT");
-      const formatted = await transcribeWavToAppJsonWithChunking(sttInputPath, {
+      let formatted = await transcribeWavToAppJsonWithChunking(sttInputPath, {
         key,
         region,
       });
+      formatted = segmentRecognitionIntoSentences(formatted);
       console.log("🟦 Azure STT response received");
       console.log("parsed.text length =", formatted?.text?.length || 0);
       console.log("parsed.segments length =", formatted?.segments?.length || 0);
@@ -1642,8 +1744,6 @@ exports.transcribeStudentRecording = onCall(
     memory: "1GiB",
   },
   async (req) => {
-    let tmpIn = null;
-
     try {
       const student = await requireStudentSession({ db, authUid: req.auth?.uid });
       const bucket = storage.bucket();
@@ -1655,61 +1755,118 @@ exports.transcribeStudentRecording = onCall(
         `users/${student.authUid}/recordings/`,
         `tempSttUploads/${student.authUid}/`,
       ]);
-      await enforceRateLimit({
+
+      const outcome = await runIdempotentTranscription({
         db,
         authUid: student.authUid,
-        operation: "studentStt",
-        limit: 30,
-        windowMs: 10 * 60 * 1000,
-      });
-
-      console.log("🟢 transcribeStudentRecording called");
-      console.log("storagePath =", storagePath);
-
-      tmpIn = path.join(os.tmpdir(), `student_recording_${Date.now()}.wav`);
-      const source = await validateAudioObject({
-        bucket,
+        recordingId: req.data?.recordingId,
         storagePath,
-        maxBytes: 24 * 1024 * 1024,
-      });
-      await source.file.download({ destination: tmpIn });
+        execute: async ({ jobId }) => {
+          let tmpIn = null;
+          try {
+            // Only the lock owner consumes rate limit and calls OpenAI.
+            await enforceRateLimit({
+              db,
+              authUid: student.authUid,
+              operation: "studentStt",
+              limit: 30,
+              windowMs: 10 * 60 * 1000,
+            });
 
-      console.log("💾 student tmp audio written:", tmpIn);
-      console.log("audio bytes =", source.size);
+            console.log("🟢 transcribeStudentRecording processing", {
+              jobId: jobId.slice(0, 12),
+            });
+            tmpIn = path.join(os.tmpdir(), `student_recording_${jobId}.wav`);
+            const source = await validateAudioObject({
+              bucket,
+              storagePath,
+              maxBytes: 24 * 1024 * 1024,
+            });
+            await source.file.download({ destination: tmpIn });
 
-      const whisperResult = await callWhisperVerboseJson(tmpIn, {
-        wantWords: false,
-      });
+            const whisperResult = await callWhisperVerboseJson(tmpIn, {
+              wantWords: false,
+            });
 
-      const text = (whisperResult.text || "").trim();
-      console.log("📝 OpenAI Whisper completed", {
-        textLength: text.length,
-        segmentCount: Array.isArray(whisperResult.segments)
-          ? whisperResult.segments.length
-          : 0,
-      });
-      return {
-        success: true,
-        provider: "openai_whisper",
-        text,
-        subtitle: {
-          text,
-          language: whisperResult.language || "en",
-          segments: Array.isArray(whisperResult.segments)
-            ? whisperResult.segments
-            : [],
+            const text = (whisperResult.text || "").trim();
+            console.log("📝 OpenAI Whisper completed", {
+              jobId: jobId.slice(0, 12),
+              textLength: text.length,
+              segmentCount: Array.isArray(whisperResult.segments)
+                ? whisperResult.segments.length
+                : 0,
+            });
+            return {
+              success: true,
+              provider: "openai_whisper",
+              text,
+              subtitle: {
+                text,
+                language: whisperResult.language || "en",
+                segments: Array.isArray(whisperResult.segments)
+                  ? whisperResult.segments
+                  : [],
+              },
+            };
+          } finally {
+            try {
+              if (tmpIn && fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
+            } catch (_) {}
+          }
         },
+      });
+
+      console.log("✅ transcribeStudentRecording result", {
+        jobId: outcome.jobId.slice(0, 12),
+        cached: outcome.cached,
+      });
+
+      // FlutterがSTT専用に複製した音声は、結果がserver cacheへ確定した後なら
+      // 呼び出し元が画面終了していても安全に削除できる。元の録音
+      // (users/{uid}/recordings/) は再生・採点に必要なので絶対に削除しない。
+      const ownedTempPrefix = `tempSttUploads/${student.authUid}/`;
+      if (storagePath.startsWith(ownedTempPrefix)) {
+        try {
+          await bucket.file(storagePath).delete({ ignoreNotFound: true });
+        } catch (cleanupError) {
+          // 文字起こし結果は既に確定済み。cleanup失敗で採点を失敗させない。
+          console.warn("Temporary STT upload cleanup failed", {
+            jobId: outcome.jobId.slice(0, 12),
+            code: cleanupError?.code || "unknown",
+          });
+        }
+      }
+      return {
+        ...outcome.result,
+        cached: outcome.cached,
       };
     } catch (e) {
-      console.error("🚨 transcribeStudentRecording failed:", e);
-      if (e instanceof SecureAudioAccessError) {
-        throw new HttpsError(e.code, e.message);
+      console.error("🚨 transcribeStudentRecording failed", {
+        name: e?.name || "Error",
+        code: e?.code || "internal",
+        kind: e?.kind || "unknown",
+        retryable: e?.retryable === true,
+        message: e?.message || "unknown",
+      });
+      if (e instanceof SttJobError) {
+        throw new HttpsError(e.code, e.message, {
+          kind: e.kind,
+          retryable: e.retryable,
+        });
       }
-      throw new HttpsError("internal", "音声解析に失敗しました。");
-    } finally {
-      try {
-        if (tmpIn && fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
-      } catch (_) {}
+      if (e instanceof SecureAudioAccessError) {
+        const kind = e.code === "not-found"
+          ? "file_not_found"
+          : (e.code === "invalid-argument" ? "invalid_audio" : "session_expired");
+        throw new HttpsError(e.code, e.message, {
+          kind,
+          retryable: false,
+        });
+      }
+      throw new HttpsError("internal", "音声解析に失敗しました。", {
+        kind: "unknown",
+        retryable: true,
+      });
     }
   }
 );
@@ -2496,7 +2653,8 @@ if (!isSubtitlesJson(filePath)) return;
     const [buf] = await bucket.file(filePath).download();
     const src = JSON.parse(buf.toString("utf-8"));
 
-    if (!Array.isArray(src.segments)) return;
+    const canonical = canonicalSubtitleSegments(src);
+    if (!canonical.segments.length) return;
     // languageがenでなくても翻訳したいならこの判定は外してOK
     // if (src.language && src.language !== "en") return;
 
@@ -2516,11 +2674,18 @@ if (!isSubtitlesJson(filePath)) return;
 async function translateSegmentsToJa(src, apiKey) {
   if (!apiKey) throw new Error("OPENAI_API_KEY missing");
 
-  // segmentsだけ送る（トークン節約）
+  const canonical = canonicalSubtitleSegments(src);
+  if (!canonical.segments.length) {
+    throw new Error("No canonical English subtitle segments");
+  }
+
+  // 英語の確定済み文区間だけを送り、翻訳側での結合・分割を禁止する。
   const input = {
     language: "ja",
-    segments: src.segments.map((s) => ({
-      id: s.id,
+    sourceSegmentType: canonical.kind,
+    segmentCount: canonical.segments.length,
+    segments: canonical.segments.map((s, index) => ({
+      id: s.id ?? index,
       start: s.start,
       end: s.end,
       text: s.text,
@@ -2532,7 +2697,11 @@ async function translateSegmentsToJa(src, apiKey) {
     temperature: 0.2,
     response_format: { type: "json_object" },
     messages: [
-      { role: "system", content: "Translate English subtitle segments to natural Japanese. Keep id/start/end unchanged. Output JSON only." },
+      {
+        role: "system",
+        content:
+          "Translate each English subtitle segment into natural Japanese. Return exactly one Japanese segment for every input segment. Never merge, split, omit, reorder, or renumber segments. Keep every id/start/end value unchanged. Output JSON only as {\"segments\":[{\"id\":...,\"start\":...,\"end\":...,\"text\":...}]}."
+      },
       { role: "user", content: JSON.stringify(input) },
     ],
   };
@@ -2550,17 +2719,7 @@ async function translateSegmentsToJa(src, apiKey) {
   const content = data.choices?.[0]?.message?.content;
   const out = JSON.parse(content);
 
-  // 念のため timing は元を強制採用（ズレ防止）
-  return {
-    language: "ja",
-    text: "", // 必要なら後で segments 連結で作ってもOK
-    segments: src.segments.map((s, i) => ({
-      id: s.id,
-      start: s.start,
-      end: s.end,
-      text: out.segments?.[i]?.text ?? "",
-    })),
-  };
+  return buildValidatedJapaneseSubtitleJson(src, out);
 }
 try {
   exports.createReviewAccount =
