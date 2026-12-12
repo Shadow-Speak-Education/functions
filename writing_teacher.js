@@ -8,10 +8,10 @@ const {
   writeCredential,
 } = require("./credential_security");
 const {
-  RUBRIC_KEYS,
   publicSpeakingChallenge,
   validatePerformanceTestData,
 } = require("./writing_performance");
+const { currentRubricVersion, rubricCatalog, buildRubricView, wordCountPolicy } = require("./writing_rubric");
 
 const TEACHER_SESSION_COLLECTION = "teacherSessions";
 const TEACHER_SESSION_IDLE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -401,7 +401,21 @@ function teacherTestData(doc) {
     createdBy: String(raw.createdBy || ""),
     createdAt: timestampMillis(raw.createdAt),
     updatedAt: timestampMillis(raw.updatedAt),
+    ...(test.rubricVersion ? { rubricView: buildRubricView(test) } : {}),
   };
+}
+
+async function getWritingRubricForTeacher({ db, authUid, data }) {
+  await resolveWritingTeacherSession({ db, authUid });
+  const draft = data?.draft;
+  const catalog = rubricCatalog();
+  if (!draft) return { catalog };
+  const test = validatePerformanceTestData({
+    ...draft,
+    rubricVersion: draft.rubricVersion ?? currentRubricVersion,
+    prompt: "採点基準の確認",
+  });
+  return { catalog, rubricView: buildRubricView(test), wordCountPolicy: wordCountPolicy(test) };
 }
 
 async function createWritingPerformanceTestForTeacher({ db, authUid, data }) {
@@ -597,7 +611,7 @@ function derivedEvaluationMethod(aiTotalScore, finalScore) {
 
 function rubricScoresEqual(aiScores, teacherScores) {
   if (!aiScores || !teacherScores) return false;
-  return RUBRIC_KEYS.every((key) => {
+  return Object.keys(teacherScores).every((key) => {
     const aiScore = Number(aiScores[key]?.score);
     const teacherScore = Number(teacherScores[key]?.score);
     return Number.isInteger(aiScore) && aiScore === teacherScore;
@@ -744,7 +758,7 @@ async function saveWritingPerformanceReviewForTeacher({ db, authUid, data }) {
   }
   const teacherScores = {};
   let teacherTotalScore = 0;
-  for (const key of RUBRIC_KEYS) {
+  for (const key of Object.keys(test.rubric)) {
     const score = Number(input[key] && input[key].score);
     const maxScore = test.rubric[key].maxScore;
     if (!Number.isInteger(score) || score < 0 || score > maxScore) {
@@ -912,6 +926,7 @@ module.exports = {
   setTeacherCredentialsBatchForAdmin,
   getTeacherProfileForTeacher,
   acceptCopyrightGuidanceForTeacher,
+  getWritingRubricForTeacher,
   createWritingPerformanceTestForTeacher,
   listWritingPerformanceTestsForTeacher,
   listWritingClassesForTeacher,

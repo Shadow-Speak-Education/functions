@@ -2,7 +2,26 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { submitWritingV2, retryAfterMs } = require("../writing_submission_v2");
+const { currentRubricVersion } = require("../writing_rubric");
+const { validatePerformanceTestData } = require("../writing_performance");
 const wait = () => new Promise(resolve => setImmediate(resolve));
+
+test("minimum is enforced before reserving a versioned submission, and the version is saved", async () => {
+  const h = harness();
+  const options = blockBelowMinimum => ({
+    validateTest: value => validatePerformanceTestData({
+      ...value, rubricVersion: currentRubricVersion, prompt: "Write a short answer.",
+      minWords: 4, blockBelowMinimum,
+    }),
+    evaluator: async () => ({ aiTotalScore: 12 }),
+  });
+  await assert.rejects(h.run(options(true)), /最低4語/);
+  assert.equal(h.saved(), undefined);
+  const result = await h.run(options(false));
+  assert.equal(h.saved().rubricVersion, currentRubricVersion);
+  assert.equal(h.saved().rubricTotalPoints, 16);
+  assert.equal(result.rubricVersion, currentRubricVersion);
+});
 
 function harness() {
   let body;

@@ -1,0 +1,326 @@
+{
+  "rubricVersion": "writing-20261212-v1",
+  "baseMax": 4,
+  "note": "「主体的に学習に取り組む態度」はAI採点の対象外です。",
+  "noDoubleDeduction": "同じミスを2つの観点で引くことはありません。文法・スペルの誤りは「文法・単語の正確さ」だけ、語数は「語数」だけで扱います（語数ルールで総合0点になる場合を除きます）。",
+  "workflow": [
+    "AIが採点",
+    "先生が確認・修正",
+    "確定（修正の記録を保存）"
+  ],
+  "criteria": [
+    {
+      "key": "contentOrganization",
+      "label": "内容・構成",
+      "category": "思考・判断・表現",
+      "watch": "意見を支える理由・具体例と、その並べ方を見ます。",
+      "ignore": "文法・スペルの誤り、語数、同じ語句のくり返し。"
+    },
+    {
+      "key": "vocabulary",
+      "label": "語彙・表現",
+      "category": "知識・技能",
+      "watch": "話題に合った単語や表現を選べているかを見ます。くり返しは別に計算します。",
+      "ignore": "文法・スペルの誤りや語数。緑の提案は減点しません。"
+    },
+    {
+      "key": "accuracy",
+      "label": "文法・単語の正確さ",
+      "category": "知識・技能",
+      "watch": "赤の修正（文法・スペル）の件数を、実際に書いた語数で割ります。",
+      "ignore": "緑の提案（もっと自然な言い方）と、同じ語句のくり返し。"
+    },
+    {
+      "key": "wordCount",
+      "label": "語数",
+      "category": "思考・判断・表現",
+      "watch": "書いた語数を数えて、指定された範囲と比べます。",
+      "ignore": "答案の内容、文法・スペル、同じ語句のくり返し。"
+    },
+    {
+      "key": "conditions",
+      "label": "指定条件",
+      "category": "思考・判断・表現",
+      "watch": "先生が「指定条件」欄に書いた条件だけを、一つずつ見ます。",
+      "ignore": "課題文や補足から推測した条件、指定語数、文法・スペルの誤り。条件がない課題では採点しません。"
+    }
+  ],
+  "levels": {
+    "basic": {
+      "label": "基礎（中学生レベル）",
+      "summary": "基本的な語彙で、内容が順に伝わるかを重視します。",
+      "accuracy": [
+        3,
+        6,
+        9,
+        12
+      ],
+      "repetitionPenalty": 0,
+      "contentOrganization": [
+        "意見と理由がわかりやすく、順を追って読める",
+        "意見と理由が伝わるが、文のつながりが弱い",
+        "意見はわかるが、理由が十分に伝わらない",
+        "課題に関係する文があるが、意見がわかりにくい",
+        "課題に答えていない"
+      ],
+      "vocabulary": [
+        "基本的な語や表現を使い、伝えたいことがわかる",
+        "基本的な語や表現で、おおむね意味が伝わる",
+        "語の選び方によって、意味を取りにくい所がある",
+        "何を伝えたいかを読み取るのが難しい",
+        "評価できる英文がない"
+      ],
+      "example": {
+        "title": "例：放課後にしたいこと",
+        "min": 20,
+        "max": 45,
+        "condition": "理由を書く",
+        "segments": [
+          [
+            "導入",
+            "I want to play soccer after school.",
+            "blue"
+          ],
+          [
+            "理由",
+            "It makes me happy.",
+            "underline"
+          ],
+          [
+            "具体例",
+            "I play with my friends on Fridays.",
+            "underline"
+          ],
+          [
+            "結論",
+            "That is why I like soccer.",
+            "blue"
+          ]
+        ]
+      }
+    },
+    "standard": {
+      "label": "標準（高校生レベル）",
+      "summary": "理由・具体例・文のつながりと、話題に合う表現を見ます。",
+      "accuracy": [
+        2,
+        4,
+        7,
+        10
+      ],
+      "repetitionPenalty": 1,
+      "contentOrganization": [
+        "意見に理由と具体例があり、導入・本論・結論の順にまとまっている",
+        "理由はあるが、具体例か結論が弱い",
+        "意見と理由はあるが、まとまりが弱い",
+        "課題とのずれが大きい、または文が並んでいるだけ",
+        "課題に答えていない"
+      ],
+      "vocabulary": [
+        "話題に合った語を適切に使い分けている",
+        "おおむね適切に使えている",
+        "基本語が中心で、伝わりにくい所がある",
+        "語の使い方の誤りが多い",
+        "評価できる英文がない"
+      ],
+      "example": {
+        "title": "例：将来つきたい仕事",
+        "min": 50,
+        "max": 80,
+        "condition": "理由を2つ書く",
+        "segments": [
+          [
+            "導入",
+            "I want to be a nurse in the future.",
+            "blue"
+          ],
+          [
+            "条件",
+            "I have two reasons.",
+            "purple"
+          ],
+          [
+            "理由1",
+            "First, I like helping people.",
+            "underline"
+          ],
+          [
+            "具体例",
+            "When my grandmother was sick, the nurses were very kind to her and to us.",
+            "underline"
+          ],
+          [
+            "理由2",
+            "Second, nurses ",
+            "underline"
+          ],
+          [
+            "誤り",
+            "is",
+            "red",
+            "are"
+          ],
+          [
+            "理由2",
+            " needed in every town, so I can work anywhere in Japan.",
+            "underline"
+          ],
+          [
+            "結論",
+            "For these reasons, I want to study hard and become a nurse.",
+            "blue"
+          ]
+        ]
+      }
+    },
+    "advanced": {
+      "label": "発展（高校上級レベル）",
+      "summary": "説得力のある具体例、論理的な構成、表現の幅を重視します。",
+      "accuracy": [
+        1,
+        3,
+        5,
+        8
+      ],
+      "repetitionPenalty": 2,
+      "contentOrganization": [
+        "説得力のある理由と具体例があり、導入・本論・結論がそれぞれの役割を果たしている",
+        "構成は明確で理由と具体例があるが、説明や結論に深まりが足りない",
+        "意見と理由は示せているが、例の説得力や段落のつながりが弱い",
+        "理由が十分に展開されず、課題と答えの関係がわかりにくい",
+        "課題に答えていない"
+      ],
+      "vocabulary": [
+        "語やつなぎ表現を的確に使い分け、内容の細かな違いも伝えている",
+        "話題に合う表現とつなぎ語をおおむね的確に使っている",
+        "基本語で意味は伝わるが、表現の幅や使い分けが限られている",
+        "語の選び方で、内容や文の関係が伝わりにくい",
+        "評価できる英文がない"
+      ],
+      "example": {
+        "title": "例：学校での地域活動",
+        "min": 50,
+        "max": 90,
+        "condition": "具体例を入れる",
+        "segments": [
+          [
+            "導入",
+            "Schools should give students time to volunteer in their communities.",
+            "blue"
+          ],
+          [
+            "理由",
+            "Working with people outside school helps students understand local needs.",
+            "underline"
+          ],
+          [
+            "具体例",
+            "For instance, students who help at a library can learn why some visitors need clearer signs or easier access to books.",
+            "purple"
+          ],
+          [
+            "結論",
+            "As a result, even a short volunteer project can connect classroom learning with practical improvements.",
+            "blue"
+          ]
+        ]
+      }
+    }
+  },
+  "accuracy": {
+    "roundTo": 1,
+    "description": "赤の文法・スペルの件数÷実際に書いた語数×100。割合は小数第1位まで四捨五入して判定します。件数は、課題の最低語数で書いた場合の目安です。"
+  },
+  "wordCount": {
+    "description": "半角の英字・数字のまとまりを1語と数えます。I'm や well-known は1語です。記号だけなら数えません。アポストロフィ（'）かハイフン（-）での連結は1回までです。",
+    "pattern": "[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)?",
+    "controlCharacters": "[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]",
+    "boundsLimit": 1000,
+    "defaultMode": "graded",
+    "modes": {
+      "graded": {
+        "label": "段階的に減点（おすすめ）",
+        "summary": "範囲から外れた割合に応じて語数の点を下げます。最低語数の半分未満は総合0点です。"
+      },
+      "wordOnly": {
+        "label": "「語数」だけ0点",
+        "summary": "範囲外なら、この観点だけ0点です。ほかの観点はそのままです。"
+      },
+      "strict": {
+        "label": "範囲外は総合0点（厳しめ）",
+        "summary": "指定した語数の範囲から外れると総合0点です。"
+      }
+    },
+    "emptyLabel": "語数が0なら、どのルールでも総合0点です。",
+    "bands": [
+      {
+        "score": 4,
+        "minPercent": 100,
+        "maxPercent": 100
+      },
+      {
+        "score": 3,
+        "minPercent": 90,
+        "maxPercent": 110
+      },
+      {
+        "score": 2,
+        "minPercent": 75,
+        "maxPercent": 125
+      },
+      {
+        "score": 1,
+        "minPercent": 50,
+        "maxPercent": null
+      }
+    ]
+  },
+  "conditions": {
+    "maxItems": 5,
+    "maxLength": 60,
+    "labels": [
+      "満たさない",
+      "一部",
+      "満たす"
+    ],
+    "states": [
+      0,
+      0.5,
+      1
+    ],
+    "bands": [
+      {
+        "score": 4,
+        "percentage": 100,
+        "text": "書いた条件をすべて満たす"
+      },
+      {
+        "score": 3,
+        "percentage": 75,
+        "text": "条件の一部が不十分"
+      },
+      {
+        "score": 2,
+        "percentage": 50,
+        "text": "条件の半分程度を満たす"
+      },
+      {
+        "score": 1,
+        "percentage": 0,
+        "exclusive": true,
+        "text": "条件をほとんど満たしていない"
+      },
+      {
+        "score": 0,
+        "percentage": 0,
+        "text": "条件を満たしていない"
+      }
+    ]
+  },
+  "repetition": {
+    "minimumPhraseWords": 3,
+    "phraseOccurrences": 3,
+    "wordOccurrences": 5,
+    "explanation": "課題文にある単語や冠詞・代名詞など一部の基本語を除く単語の5回以上、または同じ3語以上の表現の3回以上が目安です。"
+  }
+}

@@ -53,6 +53,7 @@ const {
   getTeacherProfileForTeacher,
   acceptCopyrightGuidanceForTeacher,
   createWritingPerformanceTestForTeacher,
+  getWritingRubricForTeacher,
   copyWritingPerformanceTestForTeacher,
   listWritingPerformanceTestsForTeacher,
   listWritingClassesForTeacher,
@@ -780,6 +781,10 @@ exports.acceptCopyrightGuidanceForTeacher = teacherWritingCallable(
 exports.createWritingPerformanceTestForTeacher = teacherWritingCallable(
   createWritingPerformanceTestForTeacher,
   "Writing課題の作成に失敗しました。"
+);
+exports.getWritingRubricForTeacher = teacherWritingCallable(
+  getWritingRubricForTeacher,
+  "採点基準を読み込めませんでした。"
 );
 exports.listWritingPerformanceTestsForTeacher = teacherWritingCallable(
   listWritingPerformanceTestsForTeacher,

@@ -11,6 +11,7 @@ const {
 } = require("./writing_helpers");
 const { WritingAccessError, cleanId, resolveWritingSession } = require("./writing_access");
 const { submitWritingV2, copyNewFields } = require("./writing_submission_v2");
+const { normalizeVersionedRubric, publicRubricFields } = require("./writing_rubric");
 
 const RUBRIC_KEYS = [
   "content",
@@ -85,7 +86,8 @@ function validatePerformanceTestData(data) {
       "最低語数は最大語数以下にしてください。"
     );
   }
-  const rubric = normalizeRubric(data.rubric);
+  const versioned = data.rubricVersion == null ? null : normalizeVersionedRubric(data);
+  const rubric = versioned?.rubric || normalizeRubric(data.rubric);
   // Existing tests predate these controls and exposed both the AI provisional
   // evaluation and the teacher-confirmed evaluation. Preserve that behavior
   // when the fields are absent so no migration is required.
@@ -110,6 +112,7 @@ function validatePerformanceTestData(data) {
       (sum, item) => sum + item.maxScore,
       0
     ),
+    ...versioned,
   };
 }
 
@@ -838,7 +841,7 @@ function publicTestData(doc, submission, evaluation) {
   );
   const finalMatchesAi = teacherReviewed && (
     evaluationData?.evaluationMethod === "ai_confirmed" ||
-    rubricScoresMatch(submissionData.aiScores, teacherScores)
+    rubricScoresMatch(submissionData.aiScores, teacherScores, Object.keys(test.rubric))
   );
   const showAiEvaluationDetails = showProvisional || (showFinal && finalMatchesAi);
   return {
@@ -855,6 +858,7 @@ function publicTestData(doc, submission, evaluation) {
     showEvaluationToStudents: test.showEvaluationToStudents,
     showProvisionalEvaluationToStudents:
       test.showProvisionalEvaluationToStudents,
+    ...publicRubricFields(test),
     submitted: Boolean(submission && submission.exists),
     submission: submissionData ? {
       submittedText: String(submissionData.submittedText || ""),
@@ -1017,9 +1021,9 @@ function calculateSpeakingChallengeMetrics({ referenceScript, recognizedText, du
   return { accuracy, wpm, durationMs };
 }
 
-function rubricScoresMatch(aiScores, teacherScores) {
+function rubricScoresMatch(aiScores, teacherScores, keys) {
   if (!aiScores || !teacherScores) return false;
-  return RUBRIC_KEYS.every((key) => {
+  return keys.every((key) => {
     const ai = Number(aiScores[key] && aiScores[key].score);
     const teacher = Number(teacherScores[key] && teacherScores[key].score);
     return Number.isInteger(ai) && ai === teacher;

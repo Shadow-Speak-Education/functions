@@ -4,6 +4,7 @@ const { FieldValue } = require("firebase-admin/firestore");
 const { randomUUID } = require("node:crypto");
 const { WritingFunctionError } = require("./writing_helpers");
 const { scoreWritingV2, polishWritingV2 } = require("./writing_scoring_v2");
+const { definitionFor, countVersionedWords } = require("./writing_rubric");
 
 const retryAfterMs = 5 * 60 * 1000;
 const docId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,6 +46,9 @@ function responseFor(saved, test) {
     strengths: show ? saved.strengths || [] : [],
     suggestions: show ? saved.suggestions || [] : [],
     ...copyNewFields(saved),
+    ...(saved.rubricVersion ? {
+      rubricVersion: saved.rubricVersion, rubricTotalPoints: saved.rubricTotalPoints,
+    } : {}),
   };
 }
 
@@ -150,11 +154,20 @@ async function submitWritingV2({
     if (testDoc.data().isActive !== true) {
       throw new WritingFunctionError("not-found", "公開中の課題が見つかりません。");
     }
+    const count = test.rubricVersion
+      ? countVersionedWords(text, definitionFor(test.rubricVersion)) : wordCount;
+    if (test.rubricVersion && count > 700) throw badRequest("提出英文が不正です。");
+    if (test.blockBelowMinimum && test.minWords != null && count < test.minWords) {
+      throw new WritingFunctionError("failed-precondition", `最低${test.minWords}語に届いていません。`);
+    }
     const saved = {
       submissionId: id, testId, schoolId: session.schoolId, classId,
-      studentId: session.studentInternalUid, submittedText: text, wordCount,
+      studentId: session.studentInternalUid, submittedText: text, wordCount: count,
       submittedAt: stamp(), status: "submitted", scoringStatus: "pending",
       scoringGeneration: 0, testSnapshot: test, format: "writing_v2",
+      ...(test.rubricVersion ? {
+        rubricVersion: test.rubricVersion, rubricTotalPoints: test.totalPoints,
+      } : {}),
     };
     tx.create(submissionRef, saved);
     return { test, saved };
