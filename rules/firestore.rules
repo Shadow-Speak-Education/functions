@@ -184,6 +184,11 @@ service cloud.firestore {
       allow update: if isTeacherAdminForSchool(schoolId) || isAdminForSchool(schoolId);
       allow create, delete: if isAdminForSchool(schoolId);
 
+      // Writing templates can contain teacher-only calibration answers.
+      match /writingTaskTemplates/{templateId} {
+        allow read, write: if false;
+      }
+
       match /performanceLogs/{logId} {
         allow create: if validPerformanceLog(schoolId);
         allow read, update, delete: if false;

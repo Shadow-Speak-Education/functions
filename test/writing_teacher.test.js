@@ -9,15 +9,19 @@ const {
   deleteWritingPerformanceTestForTeacher,
   getTeacherProfileForTeacher,
   getWritingPerformanceSubmissionForTeacher,
+  listOwnWritingTaskDraftsForTeacher,
+  listWritingTaskTemplatesForTeacher,
   listWritingPerformanceSubmissionsForTeacher,
   resetWritingPerformanceSubmissionForRetakeForTeacher,
   resolveWritingTeacherSession,
   saveWritingPerformanceQuickEvaluationForTeacher,
   saveWritingPerformanceReviewForTeacher,
+  saveWritingTaskTemplateForTeacher,
   setStudentCredentialForTeacher,
   setTeacherCredentialForAdmin,
   setWritingPerformanceTestActiveForTeacher,
 } = require("../writing_teacher");
+const { currentRubricVersion } = require("../writing_rubric");
 
 class FakeSnap {
   constructor(ref, value) { this.ref = ref; this.id = ref.path.split("/").pop(); this.value = value; this.exists = value != null; }
@@ -40,6 +44,10 @@ class FakeRef {
     this.db.docs.set(this.path, current);
   }
   async delete() { this.db.docs.delete(this.path); }
+  async create(value) {
+    if (this.db.docs.has(this.path)) throw new Error("already exists");
+    return this.set(value);
+  }
 }
 class FakeQuery {
   constructor(collection, filters = [], limitValue = null) { this.collection = collection; this.filters = filters; this.limitValue = limitValue; }
@@ -64,6 +72,14 @@ class FakeCollection extends FakeQuery {
 class FakeDb {
   constructor(entries) { this.docs = new Map(entries); this.autoId = 0; }
   collection(name) { return new FakeCollection(this, name); }
+  async runTransaction(callback) {
+    const writes = [];
+    await callback({
+      get: ref => ref.get(),
+      set: (ref, value, options) => writes.push(() => ref.set(value, options)),
+    });
+    for (const write of writes) await write();
+  }
   async recursiveDelete(ref) {
     const prefix = `${ref.path}/`;
     for (const path of [...this.docs.keys()]) {
@@ -624,6 +640,58 @@ async function test(name, fn) {
     });
     assert.strictEqual(result.reset, true);
     assert.strictEqual(db.docs.has(submissionPath), false);
+  });
+
+  await test("teacher templates and past tasks respect school, owner and admin scope", async () => {
+    const db = fixture();
+    db.docs.set("teacherSessions/auth-a", teacherSession());
+    db.docs.set("teacherSessions/auth-c", { ...teacherSession(), teacherId: "teacher-c" });
+    db.docs.set("teacherSessions/auth-b", { ...teacherSession(), schoolId: "school-b", teacherId: "teacher-b" });
+    const draft = { title: "Fixture", prompt: "Write an opinion.",
+      rubricVersion: currentRubricVersion, conditions: ["理由を2つ書く"],
+      modelAnswer: "A teacher-only calibration example." };
+    const personal = await saveWritingTaskTemplateForTeacher({ db, authUid: "auth-a", data: { draft } });
+    const shared = await saveWritingTaskTemplateForTeacher({ db, authUid: "auth-a", data: { draft, schoolShared: true } });
+    await assert.rejects(saveWritingTaskTemplateForTeacher({ db, authUid: "auth-c", data: { draft, schoolShared: true } }),
+      e => e.code === "permission-denied");
+    assert.deepStrictEqual((await listWritingTaskTemplatesForTeacher({ db, authUid: "auth-c" }))
+      .items.map(x => x.templateId), [shared.templateId]);
+    assert.strictEqual((await listWritingTaskTemplatesForTeacher({ db, authUid: "auth-b" })).items.length, 0);
+    assert((await listWritingTaskTemplatesForTeacher({ db, authUid: "auth-a" })).items
+      .some(x => x.templateId === personal.templateId && x.conditions.length === 1));
+    const a = "schools/school-a/classes/class-a/writingPerformanceTests";
+    const c = "schools/school-a/classes/class-c/writingPerformanceTests";
+    db.docs.set(a + "/this-teacher", { ...draft, createdBy: "teacher-c" });
+    db.docs.set(a + "/other-teacher", { ...draft, createdBy: "teacher-a" });
+    db.docs.set(c + "/not-accessible", { ...draft, createdBy: "teacher-c" });
+    db.docs.set(a + "/this-teacher/submissions/one", { submittedText: "Never copy me." });
+    const result = await listOwnWritingTaskDraftsForTeacher({ db, authUid: "auth-c" });
+    assert.deepStrictEqual(result.items.map(x => x.testId), ["this-teacher"]);
+    assert(!JSON.stringify(result).includes("Never copy me."));
+  });
+
+  await test("new criterion reviews retain before/after, author and time without changing AI scores", async () => {
+    const db = fixture();
+    db.docs.set("teacherSessions/auth-a", teacherSession());
+    const testPath = "schools/school-a/classes/class-a/writingPerformanceTests/test-a";
+    const submissionPath = testPath + "/submissions/student-a";
+    const keys = ["contentOrganization", "accuracy", "vocabulary", "wordCount"];
+    const scores = Object.fromEntries(keys.map(key => [key, { score: 3 }]));
+    db.docs.set(testPath, { prompt: "Write.", rubricVersion: currentRubricVersion });
+    db.docs.set(submissionPath, { aiScores: scores, aiTotalScore: 12, submittedText: "I wrote a letter.", rubricVersion: currentRubricVersion });
+    const scope = { classId: "class-a", testId: "test-a", studentId: "student-a" };
+    assert.strictEqual((await saveWritingPerformanceReviewForTeacher({
+      db, authUid: "auth-a", data: { ...scope, teacherScores: scores },
+    })).evaluationMethod, "ai_confirmed");
+    assert.strictEqual((await saveWritingPerformanceReviewForTeacher({
+      db, authUid: "auth-a", data: { ...scope, teacherScores: { ...scores, wordCount: { score: 4 } } },
+    })).teacherTotalScore, 13);
+    const detail = (await getWritingPerformanceSubmissionForTeacher({ db, authUid: "auth-a", data: scope })).submission;
+    assert.strictEqual(detail.aiTotalScore, 12);
+    assert.strictEqual(detail.reviewHistory.length, 1);
+    assert.strictEqual(detail.reviewHistory[0].teacherId, "teacher-a");
+    assert(detail.reviewHistory[0].at > 0);
+    assert.deepStrictEqual(detail.reviewHistory[0].changes, [{ key: "wordCount", from: 3, to: 4 }]);
   });
 
   console.log("All writing teacher tests passed.");

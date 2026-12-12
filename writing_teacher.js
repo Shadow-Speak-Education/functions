@@ -401,7 +401,9 @@ function teacherTestData(doc) {
     createdBy: String(raw.createdBy || ""),
     createdAt: timestampMillis(raw.createdAt),
     updatedAt: timestampMillis(raw.updatedAt),
-    ...(test.rubricVersion ? { rubricView: buildRubricView(test) } : {}),
+    ...(test.rubricVersion ? {
+      rubricView: buildRubricView(test), wordLimitLabel: wordCountPolicy(test).modeLabel,
+    } : {}),
   };
 }
 
@@ -465,6 +467,55 @@ async function listWritingClassesForTeacher({ db, authUid }) {
     };
   }).sort((a, b) => a.className.localeCompare(b.className, "ja", { numeric: true }));
   return { items };
+}
+
+async function listOwnWritingTaskDraftsForTeacher({ db, authUid }) {
+  const session = await resolveWritingTeacherSession({ db, authUid });
+  const { items: classes } = await listWritingClassesForTeacher({ db, authUid });
+  const base = db.collection("schools").doc(session.schoolId).collection("classes");
+  const items = [];
+  for (let i = 0; i < classes.length; i += 8) {
+    await Promise.all(classes.slice(i, i + 8).map(async ({ classId, className }) => {
+      const snap = await base.doc(classId).collection("writingPerformanceTests")
+        .where("createdBy", "==", session.teacherId).get();
+      for (const doc of snap.docs) {
+        const { rubricView, ...draft } = teacherTestData(doc);
+        items.push({ ...draft, className });
+      }
+    }));
+  }
+  return { items: items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 80) };
+}
+
+async function listWritingTaskTemplatesForTeacher({ db, authUid }) {
+  const session = await resolveWritingTeacherSession({ db, authUid });
+  const ref = db.collection("schools").doc(session.schoolId).collection("writingTaskTemplates");
+  const [own, shared, permission] = await Promise.all([
+    ref.where("ownerTeacherId", "==", session.teacherId).get(),
+    ref.where("schoolShared", "==", true).get(),
+    teacherAuthorization({ db, session }),
+  ]);
+  const unique = new Map([...own.docs, ...shared.docs].map(doc => [doc.id, doc]));
+  const items = [...unique.values()].map(doc => {
+    const value = doc.data();
+    return { templateId: doc.id, ...validatePerformanceTestData(value.draft),
+      schoolShared: value.schoolShared === true, updatedAt: timestampMillis(value.updatedAt) };
+  }).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return { items: items.slice(0, 80), canShare: permission.isAdmin };
+}
+
+async function saveWritingTaskTemplateForTeacher({ db, authUid, data }) {
+  const share = data?.schoolShared === true;
+  const session = share ? await requireSchoolTeacherAdmin({ db, authUid }) :
+    await resolveWritingTeacherSession({ db, authUid });
+  const draft = validatePerformanceTestData(data?.draft);
+  if (!draft.rubricVersion) {
+    throw new WritingAccessError("invalid-argument", "新しい採点基準の課題をテンプレートにしてください。");
+  }
+  const ref = db.collection("schools").doc(session.schoolId).collection("writingTaskTemplates").doc();
+  await ref.create({ draft, ownerTeacherId: session.teacherId, schoolShared: share,
+    updatedAt: FieldValue.serverTimestamp() });
+  return { templateId: ref.id };
 }
 
 async function copyWritingPerformanceTestForTeacher({ db, authUid, data }) {
@@ -711,6 +762,7 @@ async function getWritingPerformanceSubmissionForTeacher({ db, authUid, data }) 
     throw new WritingAccessError("not-found", "対象提出が見つかりません。");
   }
   const value = submissionSnap.data();
+  const reviewHistory = evaluationSnap.data()?.reviewHistory;
   const evaluation = mergedEvaluation(
     value,
     evaluationSnap.exists ? evaluationSnap.data() : null
@@ -723,6 +775,9 @@ async function getWritingPerformanceSubmissionForTeacher({ db, authUid, data }) 
     aiScores: value.aiScores || null,
     aiTotalScore: Number.isFinite(value.aiTotalScore) ? value.aiTotalScore : null,
     aiFeedback: String(value.aiFeedback || ""),
+    rubricVersion: value.rubricVersion || null,
+    writingDetails: value.writingDetails || null,
+    reviewHistory: Array.isArray(reviewHistory) ? reviewHistory : [],
     minimalCorrectedText: String(value.minimalCorrectedText || ""),
     deductions: Array.isArray(value.deductions) ? value.deductions : [],
     strengths: Array.isArray(value.strengths) ? value.strengths : [],
@@ -774,18 +829,42 @@ async function saveWritingPerformanceReviewForTeacher({ db, authUid, data }) {
     : (rubricScoresEqual(submission.aiScores, teacherScores)
       ? "ai_confirmed"
       : "teacher_adjusted");
-  await evaluationRef.set({
+  await persistWritingReview({ db, session, evaluationRef, submission, review: {
     finalScore: teacherTotalScore,
     teacherScores,
     teacherComment,
     evaluationMethod,
     scoreOnly: false,
-    finalizedBy: session.teacherId,
-    finalizedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-    schemaVersion: 1,
-  }, { merge: true });
+  } });
   return { teacherTotalScore, finalScore: teacherTotalScore, evaluationMethod };
+}
+
+async function persistWritingReview({ db, session, evaluationRef, submission, review }) {
+  const at = Date.now();
+  await db.runTransaction(async tx => {
+    const previous = (await tx.get(evaluationRef)).data() || {};
+    const before = previous.scoreOnly === true ? {} :
+      (previous.teacherScores || submission?.teacherScores || {});
+    const changes = [];
+    if (review.scoreOnly) {
+      const from = previous.finalScore ?? submission?.teacherTotalScore ?? submission?.aiTotalScore ?? null;
+      if (from !== review.finalScore) changes.push({ key: "finalScore", from, to: review.finalScore });
+    } else {
+      for (const [key, value] of Object.entries(review.teacherScores)) {
+        const from = before[key]?.score ?? submission?.aiScores?.[key]?.score ?? null;
+        if (from !== value.score) changes.push({ key, from, to: value.score });
+      }
+    }
+    const history = Array.isArray(previous.reviewHistory) ? [...previous.reviewHistory] : [];
+    if (changes.length) history.push({ teacherId: session.teacherId, at, changes });
+    tx.set(evaluationRef, {
+      ...review, reviewHistory: history,
+      finalizedBy: session.teacherId,
+      finalizedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+      schemaVersion: 1,
+    }, { merge: true });
+  });
 }
 
 async function assertStudentInClass({ db, session, classId, classRef, studentId }) {
@@ -895,15 +974,12 @@ async function saveWritingPerformanceQuickEvaluationForTeacher({ db, authUid, da
     submission?.aiTotalScore,
     finalScore
   );
-  await testRef.collection("evaluations").doc(studentId).set({
+  const evaluationRef = testRef.collection("evaluations").doc(studentId);
+  await persistWritingReview({ db, session, evaluationRef, submission, review: {
     finalScore,
     evaluationMethod,
     scoreOnly: true,
-    finalizedBy: session.teacherId,
-    finalizedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-    schemaVersion: 1,
-  }, { merge: true });
+  } });
   return {
     finalScore,
     teacherTotalScore: finalScore,
@@ -930,6 +1006,9 @@ module.exports = {
   createWritingPerformanceTestForTeacher,
   listWritingPerformanceTestsForTeacher,
   listWritingClassesForTeacher,
+  listOwnWritingTaskDraftsForTeacher,
+  listWritingTaskTemplatesForTeacher,
+  saveWritingTaskTemplateForTeacher,
   copyWritingPerformanceTestForTeacher,
   setWritingPerformanceTestActiveForTeacher,
   deleteWritingPerformanceTestForTeacher,

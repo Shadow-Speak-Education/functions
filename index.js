@@ -57,6 +57,9 @@ const {
   copyWritingPerformanceTestForTeacher,
   listWritingPerformanceTestsForTeacher,
   listWritingClassesForTeacher,
+  listOwnWritingTaskDraftsForTeacher,
+  listWritingTaskTemplatesForTeacher,
+  saveWritingTaskTemplateForTeacher,
   setWritingPerformanceTestActiveForTeacher,
   deleteWritingPerformanceTestForTeacher,
   listWritingPerformanceSubmissionsForTeacher,
@@ -793,6 +796,18 @@ exports.listWritingPerformanceTestsForTeacher = teacherWritingCallable(
 exports.listWritingClassesForTeacher = teacherWritingCallable(
   listWritingClassesForTeacher,
   "Writingコピー先クラス一覧の取得に失敗しました。"
+);
+exports.listOwnWritingTaskDraftsForTeacher = teacherWritingCallable(
+  listOwnWritingTaskDraftsForTeacher,
+  "過去の課題を読み込めませんでした。"
+);
+exports.listWritingTaskTemplatesForTeacher = teacherWritingCallable(
+  listWritingTaskTemplatesForTeacher,
+  "テンプレートを読み込めませんでした。"
+);
+exports.saveWritingTaskTemplateForTeacher = teacherWritingCallable(
+  saveWritingTaskTemplateForTeacher,
+  "テンプレートを保存できませんでした。"
 );
 exports.copyWritingPerformanceTestForTeacher = teacherWritingCallable(
   copyWritingPerformanceTestForTeacher,
