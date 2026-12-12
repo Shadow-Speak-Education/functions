@@ -554,6 +554,7 @@ exports.listWritingPerformanceTests = onCall(
     region: "asia-northeast1",
     timeoutSeconds: 30,
     memory: "256MiB",
+    preserveExternalChanges: true,
   },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
@@ -590,6 +591,7 @@ exports.submitWritingPerformanceTest = onCall(
     secrets: [OPENAI_API_KEY],
     timeoutSeconds: 90,
     memory: "512MiB",
+    preserveExternalChanges: true,
   },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
@@ -640,9 +642,15 @@ exports.saveWritingPerformanceSpeakingChallenge = onCall(
   }
 );
 
-function teacherWritingCallable(handler, failureMessage) {
+function teacherWritingCallable(handler, failureMessage, options = {}) {
   return onCall(
-    { region: "asia-northeast1", timeoutSeconds: 30, memory: "256MiB" },
+    {
+      region: "asia-northeast1",
+      timeoutSeconds: 30,
+      memory: "256MiB",
+      preserveExternalChanges: true,
+      ...options,
+    },
     async (req) => {
       if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
       try {
@@ -787,7 +795,8 @@ exports.createWritingPerformanceTestForTeacher = teacherWritingCallable(
 );
 exports.getWritingRubricForTeacher = teacherWritingCallable(
   getWritingRubricForTeacher,
-  "採点基準を読み込めませんでした。"
+  "採点基準を読み込めませんでした。",
+  { maxInstances: 20 }
 );
 exports.listWritingPerformanceTestsForTeacher = teacherWritingCallable(
   listWritingPerformanceTestsForTeacher,
@@ -799,15 +808,18 @@ exports.listWritingClassesForTeacher = teacherWritingCallable(
 );
 exports.listOwnWritingTaskDraftsForTeacher = teacherWritingCallable(
   listOwnWritingTaskDraftsForTeacher,
-  "過去の課題を読み込めませんでした。"
+  "過去の課題を読み込めませんでした。",
+  { maxInstances: 20 }
 );
 exports.listWritingTaskTemplatesForTeacher = teacherWritingCallable(
   listWritingTaskTemplatesForTeacher,
-  "テンプレートを読み込めませんでした。"
+  "テンプレートを読み込めませんでした。",
+  { maxInstances: 20 }
 );
 exports.saveWritingTaskTemplateForTeacher = teacherWritingCallable(
   saveWritingTaskTemplateForTeacher,
-  "テンプレートを保存できませんでした。"
+  "テンプレートを保存できませんでした。",
+  { maxInstances: 20 }
 );
 exports.copyWritingPerformanceTestForTeacher = teacherWritingCallable(
   copyWritingPerformanceTestForTeacher,

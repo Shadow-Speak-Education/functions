@@ -1,0 +1,18 @@
+{
+  "functions": {
+    "source": ".",
+    "ignore": [
+      ".git",
+      ".firebase",
+      ".venv",
+      "node_modules",
+      "test",
+      "rules",
+      "tools",
+      "scripts",
+      "firebase-debug*.log",
+      "**/.env*",
+      "**/ShadowSpeakKeys/**"
+    ]
+  }
+}
