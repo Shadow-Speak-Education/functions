@@ -4,7 +4,10 @@ const { HttpsError } = require("firebase-functions/v2/https");
 const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 const {
   currentCredentialFingerprint,
+  constantTimeTextEquals,
+  credentialRef,
   verifyCredential,
+  verifyScryptCredential,
   writeCredential,
 } = require("./credential_security");
 
@@ -156,12 +159,13 @@ async function authenticateStudentSession({ db, authUid, data, onAccountAttempt 
   const sessionExpiresAtMillis = authenticatedAtMillis + SESSION_IDLE_TTL_MS;
   const absoluteExpiresAtMillis = authenticatedAtMillis + SESSION_ABSOLUTE_TTL_MS;
   await db.collection(SESSION_COLLECTION).doc(uid).set({
-    active: true,
+    active: student.mustChangePassword !== true,
     role: "student",
     schoolId: school.id,
     studentId: studentSnap.id,
     studentInternalUid: studentSnap.id,
     loginId,
+    passwordChangeOnly: student.mustChangePassword === true,
     expiresAt: Timestamp.fromMillis(sessionExpiresAtMillis),
     absoluteExpiresAt: Timestamp.fromMillis(absoluteExpiresAtMillis),
     credentialFingerprint: credential.fingerprint,
@@ -293,8 +297,9 @@ async function registerWritingStudentSession({ db, admin, authUid, data, onAccou
       studentInternalUid,
       loginId,
       role: "student",
-      active: true,
+      active: student.mustChangePassword !== true,
       studentId: studentInternalUid,
+      passwordChangeOnly: student.mustChangePassword === true,
       expiresAt: Timestamp.fromMillis(Date.now() + SESSION_IDLE_TTL_MS),
       absoluteExpiresAt: Timestamp.fromMillis(Date.now() + SESSION_ABSOLUTE_TTL_MS),
       credentialFingerprint: credential.fingerprint,
@@ -307,10 +312,11 @@ async function registerWritingStudentSession({ db, admin, authUid, data, onAccou
   return {
     ok: true,
     schoolId,
+    mustChangePassword: student.mustChangePassword === true,
   };
 }
 
-async function resolveWritingSession({ db, authUid, allowExpiredIdle = false }) {
+async function resolveWritingSession({ db, authUid, allowExpiredIdle = false, allowPasswordChangeOnly = false }) {
   const uid = cleanId(authUid, "認証UID");
   const sessionSnap = await db.collection(SESSION_COLLECTION).doc(uid).get();
   const session = sessionSnap.exists ? sessionSnap.data() : null;
@@ -320,7 +326,11 @@ async function resolveWritingSession({ db, authUid, allowExpiredIdle = false }) 
   const legacySessionTooOld = absoluteExpiresAtMillis <= 0 &&
     expiresAtMillis > 0 &&
     nowMillis - expiresAtMillis > SESSION_ABSOLUTE_TTL_MS;
-  if (!session || session.active !== true || session.role !== "student" ||
+  // Old callables already require active=true, so a change-only session
+  // cannot use their admin-backed data paths during the staggered rollout.
+  const changeOnly = session?.passwordChangeOnly === true;
+  const canOpen = session?.active === true || (allowPasswordChangeOnly && changeOnly);
+  if (!session || !canOpen || session.role !== "student" ||
       (!allowExpiredIdle && expiresAtMillis <= nowMillis) ||
       (allowExpiredIdle && expiresAtMillis <= 0) ||
       legacySessionTooOld ||
@@ -367,10 +377,16 @@ async function resolveWritingSession({ db, authUid, allowExpiredIdle = false }) 
     );
   }
 
+  if (!allowPasswordChangeOnly &&
+      (session.passwordChangeOnly === true || student.mustChangePassword === true)) {
+    throw new WritingAccessError("failed-precondition", "パスワードの変更が必要です。");
+  }
+
   return {
     authUid: uid,
     schoolId,
     studentInternalUid,
+    passwordChangeOnly: changeOnly || student.mustChangePassword === true,
   };
 }
 
@@ -407,7 +423,7 @@ async function refreshStudentSession({ db, authUid }) {
 }
 
 async function changeStudentPassword({ db, authUid, data }) {
-  const session = await resolveWritingSession({ db, authUid });
+  const session = await resolveWritingSession({ db, authUid, allowPasswordChangeOnly: true });
   const newPassword = cleanPassword(data && data.newPassword);
   if (newPassword.length < 4) {
     throw new WritingAccessError(
@@ -419,6 +435,18 @@ async function changeStudentPassword({ db, authUid, data }) {
     .collection("students").doc(session.studentInternalUid);
   const studentSnap = await studentRef.get();
   const student = studentSnap.data() || {};
+  if (session.passwordChangeOnly) {
+    const current = await credentialRef({
+      db, schoolId: session.schoolId, principalType: "student",
+      principalId: session.studentInternalUid,
+    }).get();
+    const reused = current.exists
+      ? await verifyScryptCredential(newPassword, current.data())
+      : student.password != null && constantTimeTextEquals(newPassword, student.password);
+    if (reused) {
+      throw new WritingAccessError("invalid-argument", "初期パスワードと異なる値を入力してください。");
+    }
+  }
   const stored = await writeCredential({
     db,
     schoolId: session.schoolId,
@@ -456,6 +484,8 @@ async function changeStudentPassword({ db, authUid, data }) {
   }
   await db.collection(SESSION_COLLECTION).doc(session.authUid).set({
     credentialFingerprint: stored.fingerprint,
+    active: true,
+    passwordChangeOnly: false,
     updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
   return { ok: true };

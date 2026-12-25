@@ -219,6 +219,7 @@ async function setStudentCredentialForTeacher({ db, authUid, data }) {
       }
     }
     await assertTeacherCanManageStudent({ db, session, studentId, student });
+    const requirePasswordChange = operation === "initial_registration" || data?.mustChangePassword === true;
     await writeCredential({
       db, schoolId: session.schoolId, principalType: "student", principalId: studentId,
       password,
@@ -226,11 +227,21 @@ async function setStudentCredentialForTeacher({ db, authUid, data }) {
     });
     await studentRef.update({
       password: FieldValue.delete(),
-      mustChangePassword: operation === "initial_registration" || data?.mustChangePassword === true,
+      mustChangePassword: requirePasswordChange,
       credentialProvisioningPending: FieldValue.delete(),
       credentialMigratedAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    if (requirePasswordChange) {
+      const sessions = await db.collection("studentSessions")
+        .where("schoolId", "==", session.schoolId)
+        .where("studentInternalUid", "==", studentId)
+        .where("active", "==", true)
+        .get();
+      await Promise.all(sessions.docs.map((s) => s.ref.update({
+        active: false, passwordChangeOnly: true,
+      })));
+    }
     const classIds = new Set([
       student.classId, student.currentClassId,
       ...(Array.isArray(student.classIds) ? student.classIds : []),
@@ -244,7 +255,7 @@ async function setStudentCredentialForTeacher({ db, authUid, data }) {
       if (classStudentSnap.exists) {
         await classStudentRef.update({
           password: FieldValue.delete(),
-          mustChangePassword: operation === "initial_registration" || data?.mustChangePassword === true,
+          mustChangePassword: requirePasswordChange,
           updatedAt: FieldValue.serverTimestamp(),
         });
       }

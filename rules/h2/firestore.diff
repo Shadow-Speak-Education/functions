@@ -1,0 +1,20 @@
+--- firestore.rules
++++ firestore.rules
+@@ -39,6 +39,7 @@
+ 
+     function validSession(data, role, schoolId) {
+       return data.active == true && data.role == role && data.schoolId == schoolId
++        && (role != 'student' || data.get('passwordChangeOnly', false) == false)
+         && data.expiresAt > request.time
+         && (!('absoluteExpiresAt' in data) || data.absoluteExpiresAt > request.time);
+     }
+@@ -77,7 +78,8 @@
+         && exists(/databases/$(database)/documents/studentSessions/$(request.auth.uid))
+         && validSession(studentSession().data, 'student', schoolId)
+         && exists(/databases/$(database)/documents/schools/$(schoolId)/students/$(profileStudentId()))
+-        && get(/databases/$(database)/documents/schools/$(schoolId)/students/$(profileStudentId())).data.get('active', true) == true;
++        && get(/databases/$(database)/documents/schools/$(schoolId)/students/$(profileStudentId())).data.get('active', true) == true
++        && get(/databases/$(database)/documents/schools/$(schoolId)/students/$(profileStudentId())).data.get('mustChangePassword', false) != true;
+     }
+ 
+     function isOwnStudent(schoolId, studentId) {

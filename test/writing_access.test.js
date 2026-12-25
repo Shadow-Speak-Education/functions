@@ -292,6 +292,27 @@ function baseDb({ writingEnabled } = {}) {
     assert.strictEqual(next.studentInternalUid, "student1");
   });
 
+  await test("initial login can only change the password until a new one is stored", async () => {
+    const db = baseDb({ writingEnabled: true });
+    db.store.get("schools/schoolA/students/student1").mustChangePassword = true;
+    const result = await authenticateStudentSession({
+      db, authUid: "restricted", data: { schoolCode: "SCH-A", loginId: "s001", password: "pass123" },
+    });
+    assert.strictEqual(result.mustChangePassword, true);
+    assert.strictEqual(db.store.get("studentSessions/restricted").passwordChangeOnly, true);
+    assert.strictEqual(db.store.get("studentSessions/restricted").active, false);
+    await assert.rejects(() => getWritingFeatureStatus({ db, authUid: "restricted" }), { code: "permission-denied" });
+    await assert.rejects(() => refreshStudentSession({ db, authUid: "restricted" }), { code: "permission-denied" });
+    await assert.rejects(() => changeStudentPassword({
+      db, authUid: "restricted", data: { newPassword: "pass123" },
+    }), { code: "invalid-argument" });
+    await changeStudentPassword({ db, authUid: "restricted", data: { newPassword: "new-local-password" } });
+    assert.strictEqual(db.store.get("studentSessions/restricted").passwordChangeOnly, false);
+    assert.strictEqual(db.store.get("studentSessions/restricted").active, true);
+    assert.strictEqual(db.store.get("schools/schoolA/students/student1").mustChangePassword, false);
+    assert.strictEqual((await getWritingFeatureStatus({ db, authUid: "restricted" })).enabled, true);
+  });
+
   await test("expired idle session is refreshed with the same 30 day TTL", async () => {
     const db = baseDb({ writingEnabled: true });
     await authenticateStudentSession({

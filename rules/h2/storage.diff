@@ -1,0 +1,10 @@
+--- storage.rules
++++ storage.rules
+@@ -33,6 +33,7 @@
+ 
+     function validSession(data, role, schoolId) {
+       return data.active == true && data.role == role && data.schoolId == schoolId
++        && (role != 'student' || data.get('passwordChangeOnly', false) == false)
+         && data.expiresAt > request.time
+         && (!('absoluteExpiresAt' in data) || data.absoluteExpiresAt > request.time);
+     }

@@ -237,7 +237,16 @@ exports.refreshStudentSession = onCall(
 );
 
 exports.changeStudentPassword = onCall(
-  { region: "asia-northeast1", timeoutSeconds: 30, memory: "256MiB" },
+  {
+    region: "asia-northeast1",
+    timeoutSeconds: 30,
+    memory: "256MiB",
+    maxInstances: 20,
+    cors: [
+      "https://shadow-speak-school.web.app",
+      "https://shadow-speak-school.firebaseapp.com",
+    ],
+  },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
     try {
