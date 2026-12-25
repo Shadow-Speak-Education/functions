@@ -2,6 +2,7 @@
 
 const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { WritingAccessError, cleanId, cleanPassword } = require("./writing_access");
+const { isAcceptableTeacherPassword } = require("./login_rate_limit");
 const {
   currentCredentialFingerprint,
   verifyCredential,
@@ -18,7 +19,7 @@ const TEACHER_SESSION_IDLE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TEACHER_SESSION_ABSOLUTE_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const COPYRIGHT_GUIDANCE_VERSION = "2026-10-09";
 
-async function authenticateWritingTeacher({ db, authUid, data }) {
+async function authenticateWritingTeacher({ db, authUid, data, onAccountAttempt }) {
   const uid = cleanId(authUid, "認証UID");
   const schoolCode = cleanId(data && data.schoolCode, "学校ID");
   const teacherId = cleanId(data && data.teacherId, "Teacher ID");
@@ -29,6 +30,7 @@ async function authenticateWritingTeacher({ db, authUid, data }) {
     throw new WritingAccessError("permission-denied", "学校ID、Teacher ID、またはパスワードが正しくありません。");
   }
   const school = schools.docs[0];
+  await onAccountAttempt?.(school.id, teacherId);
   const teacherSnap = await school.ref.collection("teachers").doc(teacherId).get();
   const teacher = teacherSnap.exists ? teacherSnap.data() : null;
   if (!teacher || teacher.active === false) {
@@ -303,6 +305,10 @@ async function setTeacherCredentialForAdmin({ db, authUid, data }) {
   const teacherSnap = await teacherRef.get();
   if (!teacherSnap.exists) {
     throw new WritingAccessError("not-found", "対象の教員が見つかりません。");
+  }
+  if (!isAcceptableTeacherPassword(password, [teacherId, teacherSnap.data()?.loginId])) {
+    throw new WritingAccessError("invalid-argument",
+      "先生のパスワードは12文字以上で、ログインIDとは異なるものにしてください。");
   }
   await writeCredential({
     db,

@@ -105,7 +105,7 @@ async function loadStudentClasses({ db, schoolId, studentInternalUid, student })
   return classes;
 }
 
-async function authenticateStudentSession({ db, authUid, data }) {
+async function authenticateStudentSession({ db, authUid, data, onAccountAttempt }) {
   const uid = cleanId(authUid, "認証UID");
   const schoolCode = cleanId(data && data.schoolCode, "学校ID");
   const loginId = cleanId(data && data.loginId, "生徒ID");
@@ -115,6 +115,7 @@ async function authenticateStudentSession({ db, authUid, data }) {
     throw new WritingAccessError("permission-denied", "学校ID、生徒ID、またはパスワードが正しくありません。");
   }
   const school = schools.docs[0];
+  await onAccountAttempt?.(school.id, loginId);
   const students = await school.ref.collection("students").where("loginId", "==", loginId).limit(2).get();
   if (students.empty || students.docs.length !== 1) {
     throw new WritingAccessError("permission-denied", "学校ID、生徒ID、またはパスワードが正しくありません。");
@@ -229,7 +230,7 @@ async function setSchoolWritingFeature({ db, admin, uid, data }) {
   };
 }
 
-async function registerWritingStudentSession({ db, admin, authUid, data }) {
+async function registerWritingStudentSession({ db, admin, authUid, data, onAccountAttempt }) {
   const uid = cleanId(authUid, "認証UID");
   const schoolId = cleanId(data && data.schoolId, "schoolId");
   const studentInternalUid = cleanId(
@@ -238,6 +239,7 @@ async function registerWritingStudentSession({ db, admin, authUid, data }) {
   );
   const loginId = cleanId(data && data.loginId, "loginId");
   const password = cleanPassword(data && data.password);
+  await onAccountAttempt?.(schoolId, loginId);
 
   const studentRef = db
     .collection("schools")

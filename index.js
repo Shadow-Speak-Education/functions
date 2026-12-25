@@ -7,6 +7,7 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const { onObjectFinalized } = require("firebase-functions/v2/storage");
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { runLoginGate } = require("./login_rate_limit");
 const { defineSecret } = require("firebase-functions/params");
 
 const admin = require("firebase-admin");
@@ -172,13 +173,13 @@ exports.registerWritingStudentSession = onCall(
     }
 
     try {
-      return await registerWritingStudentSession({
-        db,
-        admin,
-        authUid: req.auth.uid,
-        data: req.data,
+      return await runLoginGate({ db, role: "student", req,
+        authenticate: ({ onAccountAttempt }) => registerWritingStudentSession({
+          db, admin, authUid: req.auth.uid, data: req.data, onAccountAttempt,
+        }),
       });
     } catch (error) {
+      if (error instanceof HttpsError) throw error;
       if (error instanceof WritingAccessError) throw toHttpsError(error);
       console.error("🚨 registerWritingStudentSession failed", {
         name: error?.name || "Error",
@@ -194,16 +195,24 @@ exports.authenticateStudent = onCall(
     region: "asia-northeast1",
     timeoutSeconds: 30,
     memory: "256MiB",
+    maxInstances: 20,
+    // Preserve the live origin allow-list. Its temporary local QA origin
+    // expired before this release; don't fall back to wildcard CORS.
+    cors: [
+      "https://shadow-speak-school.web.app",
+      "https://shadow-speak-school.firebaseapp.com",
+    ],
   },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
     try {
-      return await authenticateStudentSession({
-        db,
-        authUid: req.auth.uid,
-        data: req.data,
+      return await runLoginGate({ db, role: "student", req,
+        authenticate: ({ onAccountAttempt }) => authenticateStudentSession({
+          db, authUid: req.auth.uid, data: req.data, onAccountAttempt,
+        }),
       });
     } catch (error) {
+      if (error instanceof HttpsError) throw error;
       if (error instanceof WritingAccessError) throw toHttpsError(error);
       console.error("🚨 authenticateStudent failed", {
         message: error?.message || String(error),
@@ -642,7 +651,7 @@ exports.saveWritingPerformanceSpeakingChallenge = onCall(
   }
 );
 
-function teacherWritingCallable(handler, failureMessage, options = {}) {
+function teacherWritingCallable(handler, failureMessage, options = {}, limitLogin = false) {
   return onCall(
     {
       region: "asia-northeast1",
@@ -654,8 +663,12 @@ function teacherWritingCallable(handler, failureMessage, options = {}) {
     async (req) => {
       if (!req.auth?.uid) throw new HttpsError("unauthenticated", "ログインが必要です。");
       try {
-        return await handler({ db, authUid: req.auth.uid, data: req.data });
+        const authenticate = ({ onAccountAttempt } = {}) =>
+          handler({ db, authUid: req.auth.uid, data: req.data, onAccountAttempt });
+        return await (limitLogin ? runLoginGate({ db, role: "teacher", req, authenticate })
+          : authenticate());
       } catch (error) {
+        if (error instanceof HttpsError) throw error;
         if (error instanceof WritingAccessError) throw toHttpsError(error);
         if (error instanceof WritingFunctionError) throw new HttpsError(error.code, error.message);
         console.error(`🚨 ${failureMessage}`, { message: error?.message || String(error) });
@@ -667,7 +680,9 @@ function teacherWritingCallable(handler, failureMessage, options = {}) {
 
 exports.authenticateWritingTeacher = teacherWritingCallable(
   authenticateWritingTeacher,
-  "教師用Writing認証に失敗しました。"
+  "教師用Writing認証に失敗しました。",
+  {},
+  true,
 );
 exports.refreshWritingTeacherSession = teacherWritingCallable(
   refreshWritingTeacherSession,

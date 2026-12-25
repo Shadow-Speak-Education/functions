@@ -153,8 +153,16 @@ async function test(name, fn) {
     });
     await setTeacherCredentialForAdmin({
       db, authUid: "auth-a",
-      data: { teacherId: "teacher-c", password: "teacher-new" },
+      data: { teacherId: "teacher-c", password: "teacher-new-long" },
     });
+    for (const password of ["teacher-c", "too-short"]) {
+      await assert.rejects(
+        () => setTeacherCredentialForAdmin({
+          db, authUid: "auth-a", data: { teacherId: "teacher-c", password },
+        }),
+        { code: "invalid-argument" },
+      );
+    }
     assert.strictEqual(
       db.docs.get("schoolCredentials/school-a/studentCredentials/student-a").algorithm,
       "scrypt",
